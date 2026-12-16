@@ -207,6 +207,7 @@ impl ProcessSource {
     }
 }
 pub mod actions;
+pub mod history;
 pub mod performance;
 pub mod services;
 pub mod sessions;

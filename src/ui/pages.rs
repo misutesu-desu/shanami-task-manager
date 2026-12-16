@@ -163,3 +163,55 @@ impl App {
         }
     }
 }
+
+pub fn history(cancel: &dyn Fn() -> bool) -> io::Result<Grid> {
+    let h = shanami_task_manager::windows::history::read(cancel).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!(
+                "{} ({e})",
+                tr(
+                    "Windows geçmişi okunamadı. Yönetici yetkisi gerekebilir.",
+                    "Windows history unavailable. Administrator access may be required."
+                )
+            ),
+        )
+    })?;
+    let mut grid = Grid {
+        headers: vec![
+            (tr("Uygulama", "App"), 45),
+            (tr("Süre", "Duration"), 15),
+            (tr("CPU enerjisi", "CPU energy"), 19),
+            (tr("Toplam enerji", "Total energy"), 21),
+        ],
+        note: if h.start.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "{} – {}    ·    {}",
+                h.start,
+                h.end,
+                tr("SRUM enerji sayaçları (ham)", "SRUM energy counters (raw)")
+            )
+        },
+        ..Grid::default()
+    };
+    let number = |v: Option<u64>| v.map_or_else(|| "—".into(), |n| n.to_string());
+    for row in h.entries {
+        let name = row.name.rsplit('\\').next().unwrap_or(&row.name);
+        let time = row.duration.map_or_else(
+            || "—".into(),
+            |ms| {
+                format!(
+                    "{}:{:02}:{:02}",
+                    ms / 3600000,
+                    ms / 60000 % 60,
+                    ms / 1000 % 60
+                )
+            },
+        );
+        grid.rows
+            .push(vec![name.into(), time, number(row.cpu), number(row.total)]);
+    }
+    Ok(grid)
+}

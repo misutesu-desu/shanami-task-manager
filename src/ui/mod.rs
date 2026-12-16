@@ -157,7 +157,7 @@ impl App {
         }
     }
     fn navigate(&mut self, p: usize) {
-        if !matches!(p, 0 | 1 | 4 | 5 | 6 | 7) {
+        if !matches!(p, 0 | 1 | 2 | 4 | 5 | 6 | 7) {
             return;
         }
         self.animation = Some((Instant::now(), self.nav_y(self.page)));
@@ -248,7 +248,7 @@ impl App {
         });
         c.fill([10, pos + offset, 181, 39], c.active, 7.);
         c.fill([10, pos + offset + 9, 4, 21], c.accent, 2.);
-        for i in [0, 1, 4, 5, 6, 7] {
+        for i in [0, 1, 2, 4, 5, 6, 7] {
             let y = self.nav_y(i);
             let color = if self.page == i { c.accent } else { c.ink };
             c.label(
@@ -579,6 +579,7 @@ pub fn run() -> Result<()> {
                     }
                     counters = None;
                     match d {
+                        Demand::History => pages::history(cancel).map(Frame::Grid),
                         Demand::Users => pages::users(&source.read(d, cancel)?).map(Frame::Grid),
                         Demand::Services => pages::service_grid().map(Frame::Grid),
                         _ => source.read(d, cancel).map(Frame::Rows),
