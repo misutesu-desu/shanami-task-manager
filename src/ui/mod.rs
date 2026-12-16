@@ -209,7 +209,10 @@ impl App {
                 self.scroll = 0;
                 self.request()
             }
-            Err(v) => self.error = format!("{} {v}", tr("Geçersiz filtre", "Invalid filter")),
+            Err(v) => {
+                self.error = format!("{} {v}", tr("Geçersiz filtre", "Invalid filter"));
+                self.request();
+            }
         }
     }
     fn receive(&mut self) {
@@ -495,7 +498,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         a.paused = paused;
                         a.request()
                     }
-                    if !paused {
+                    if paused {
+                        a.animation = None;
+                        let _ = KillTimer(Some(h), 1);
+                        a.canvas = None;
+                        a.graph.clear();
+                    } else {
                         a.layout()
                     }
                 }

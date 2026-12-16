@@ -40,6 +40,16 @@ pub enum Demand {
 }
 
 impl Demand {
+    fn page(&self) -> Page {
+        match self {
+            Self::List { page, .. } => *page,
+            Self::Performance => Page::Performance,
+            Self::History => Page::History,
+            Self::Startup => Page::Startup,
+            Self::Users => Page::Users,
+            Self::Services => Page::Services,
+        }
+    }
     pub fn for_page(
         page: Page,
         columns: Fields,
@@ -90,6 +100,7 @@ impl Demand {
 
 struct State<T> {
     generation: u64,
+    lifetime: u64,
     request: Option<Demand>,
     period: Duration,
     latest: Option<T>,
@@ -107,15 +118,16 @@ pub struct Sampler<T> {
 }
 
 impl<T: Send + 'static> Sampler<T> {
-    pub fn new<F, S, N>(factory: F, notify: N) -> std::io::Result<Self>
+    pub fn new<F, S, N>(mut factory: F, notify: N) -> std::io::Result<Self>
     where
-        F: FnOnce() -> S + Send + 'static,
+        F: FnMut() -> S + Send + 'static,
         S: FnMut(&Demand, &dyn Fn() -> bool) -> T + 'static,
         N: Fn() + Send + 'static,
     {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 generation: 0,
+                lifetime: 0,
                 request: None,
                 period: Duration::from_secs(1),
                 latest: None,
@@ -128,12 +140,20 @@ impl<T: Send + 'static> Sampler<T> {
             .name("sampling".into())
             .spawn(move || {
                 crate::collect::prefer_local_sampling();
-                let mut read = factory();
+                let mut reader = None;
+                let mut lifetime = 0;
                 let mut state = inner.state.lock().unwrap();
                 let mut scheduled = None;
                 loop {
                     if state.stop {
                         break;
+                    }
+                    if lifetime != state.lifetime {
+                        lifetime = state.lifetime;
+                        drop(state);
+                        drop(reader.take());
+                        state = inner.state.lock().unwrap();
+                        continue;
                     }
                     let Some(request) = state.request.clone() else {
                         state = inner.wake.wait(state).unwrap();
@@ -149,6 +169,11 @@ impl<T: Send + 'static> Sampler<T> {
                         let s = inner.state.lock().unwrap();
                         s.stop || generation != s.generation
                     };
+                    let read = reader.get_or_insert_with(&mut factory);
+                    if cancelled() {
+                        state = inner.state.lock().unwrap();
+                        continue;
+                    }
                     let result = read(&request, &cancelled);
                     state = inner.state.lock().unwrap();
                     if state.stop || generation != state.generation {
@@ -186,6 +211,10 @@ impl<T: Send + 'static> Sampler<T> {
             return Err(std::io::ErrorKind::InvalidInput.into());
         }
         let mut state = self.shared.state.lock().unwrap();
+        // Preserve a hide/show boundary even when both arrive during the same read.
+        if state.request.as_ref().map(Demand::page) != request.as_ref().map(Demand::page) {
+            state.lifetime = state.lifetime.wrapping_add(1);
+        }
         state.generation = state.generation.wrapping_add(1);
         state.latest = None;
         state.request = request;

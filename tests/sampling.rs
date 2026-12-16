@@ -44,13 +44,16 @@ fn hidden_columns_are_requested_only_for_filters_or_sorting() {
 fn slow_result_cannot_replace_a_new_page_or_survive_hiding() {
     let (started, observed) = mpsc::channel();
     let (resume, gate) = mpsc::channel();
+    let gate = std::sync::Arc::new(std::sync::Mutex::new(gate));
     let (ready, notified) = mpsc::channel();
     let sampler = Sampler::new(
         move || {
+            let gate = gate.clone();
+            let started = started.clone();
             move |d: &Demand, cancelled: &dyn Fn() -> bool| {
                 started.send(d.clone()).unwrap();
                 if *d == Demand::Performance {
-                    gate.recv_timeout(LIMIT).unwrap();
+                    gate.lock().unwrap().recv_timeout(LIMIT).unwrap();
                     assert!(cancelled());
                 }
                 d.clone()
@@ -106,4 +109,45 @@ fn refresh_has_a_single_pending_result_and_validates_intervals() {
     assert_eq!(sampler.take(), None);
     sampler.configure(None, 100).unwrap();
     assert_eq!(sampler.take(), None);
+}
+#[test]
+fn page_resources_are_released_on_hide_and_rebuilt_on_resume() {
+    struct Resource(mpsc::Sender<usize>, usize);
+    impl Drop for Resource {
+        fn drop(&mut self) {
+            self.0.send(self.1).unwrap();
+        }
+    }
+    let (closed, releases) = mpsc::channel();
+    let (tx, rx) = mpsc::channel();
+    let mut serial = 0;
+    let sampler = Sampler::new(
+        move || {
+            serial += 1;
+            let resource = Resource(closed.clone(), serial);
+            move |_: &Demand, _: &dyn Fn() -> bool| {
+                let _keep = &resource;
+                resource.1
+            }
+        },
+        move || tx.send(()).unwrap(),
+    )
+    .unwrap();
+    let sample = |d| {
+        sampler.configure(Some(d), 1000).unwrap();
+        rx.recv_timeout(LIMIT).unwrap();
+        sampler.take().unwrap()
+    };
+    assert_eq!(sample(Demand::Performance), 1);
+    assert_eq!(sample(Demand::Performance), 1);
+    sampler.configure(None, 1000).unwrap();
+    assert_eq!(releases.recv_timeout(LIMIT).unwrap(), 1);
+    assert_eq!(sample(Demand::Performance), 2);
+    assert_eq!(sample(Demand::Users), 3);
+    assert_eq!(releases.recv_timeout(LIMIT).unwrap(), 2);
+    sampler.configure(None, 1000).unwrap();
+    assert_eq!(sample(Demand::Users), 4);
+    assert_eq!(releases.recv_timeout(LIMIT).unwrap(), 3);
+    drop(sampler);
+    assert_eq!(releases.recv_timeout(LIMIT).unwrap(), 4);
 }

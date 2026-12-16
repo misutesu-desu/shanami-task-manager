@@ -19,6 +19,7 @@ fn main() {
     let reads = count.clone();
     let sampler = Sampler::new(
         move || {
+            let reads = reads.clone();
             let mut source = CachedCollector::default();
             move |d: &Demand, _: &dyn Fn() -> bool| {
                 reads.fetch_add(1, Ordering::Relaxed);
