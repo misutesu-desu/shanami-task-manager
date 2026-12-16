@@ -392,8 +392,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             );
             return LRESULT(0);
         }
+        if m == WM_ENDSESSION && w.0 != 0 {
+            APP.with(|cell| {
+                if let Ok(state) = cell.try_borrow()
+                    && let Some(a) = state.as_ref()
+                {
+                    let _ = a.save();
+                }
+            });
+        }
         if m == SHOW {
-            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindow(
+                h,
+                if IsIconic(h).as_bool() {
+                    SW_RESTORE
+                } else {
+                    SW_SHOW
+                },
+            );
             let _ = SetForegroundWindow(h);
         }
         let handled = APP.with(|cell| {
@@ -421,11 +437,16 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         a.error = e.to_string()
                     }
                     a.paused = true;
+                    a.animation = None;
+                    let _ = KillTimer(Some(h), 1);
                     a.request();
                     a.canvas = None;
                     a.graph.clear();
                     let _ = ShowWindow(h, SW_HIDE);
                     return true;
+                }
+                WM_DISPLAYCHANGE | WM_MOVE if a.animation.is_some() => {
+                    SetTimer(Some(h), 1, refresh_ms(h), None);
                 }
                 WM_SIZE | SHOW => {
                     let paused = IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool();
@@ -487,9 +508,30 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                 }
                 WM_KEYDOWN | WM_SYSKEYDOWN => match w.0 {
-                    0x70..=0x77 if GetKeyState(0x11) < 0 => a.navigate(w.0 - 0x70),
+                    0x09 if GetKeyState(0x11) < 0 => {
+                        a.navigate((a.page + if GetKeyState(0x10) < 0 { 7 } else { 1 }) % 8)
+                    }
+                    0x09 if a.processes() => {
+                        let _ = SetFocus(Some(a.edit));
+                    }
+                    0x45 if GetKeyState(0x12) < 0 && a.processes() => a.action(1),
+                    0x52 if GetKeyState(0x12) < 0 && a.processes() => a.action(2),
+                    0x0d if GetKeyState(0x12) < 0 && a.processes() => a.action(4),
+                    0x4f if GetKeyState(0x12) < 0 && a.processes() => a.action(3),
+                    0xbc if GetKeyState(0x11) < 0 => a.navigate(7),
+                    0x21 => {
+                        a.scroll = a
+                            .scroll
+                            .saturating_sub(((a.height - 148) / 32).max(1) as usize)
+                    }
+                    0x22 => {
+                        a.scroll =
+                            (a.scroll + ((a.height - 148) / 32).max(1) as usize).min(a.limit())
+                    }
+                    0x24 => a.scroll = 0,
+                    0x23 => a.scroll = a.limit(),
                     0x31..=0x38 if GetKeyState(0x12) < 0 => a.navigate(w.0 - 0x31),
-                    0x46 if GetKeyState(0x11) < 0 && a.processes() => {
+                    0x46 if (GetKeyState(0x11) < 0 || GetKeyState(0x12) < 0) && a.processes() => {
                         let _ = SetFocus(Some(a.edit));
                         SendMessageW(a.edit, 0xb1, Some(WPARAM(0)), Some(LPARAM(-1)));
                     }
@@ -610,6 +652,28 @@ pub fn run() -> Result<()> {
             },
         )
         .map_err(windows::core::Error::from)?;
+        let font = CreateFontW(
+            -14 * dpi / 96,
+            0,
+            0,
+            0,
+            400,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            0,
+            w!("Segoe UI"),
+        );
+        SendMessageW(
+            edit,
+            WM_SETFONT,
+            Some(WPARAM(font.0 as usize)),
+            Some(LPARAM(1)),
+        );
         let mut app = App {
             hwnd: h,
             edit,
@@ -642,9 +706,23 @@ pub fn run() -> Result<()> {
         app.request();
         APP.with(|cell| cell.replace(Some(app)));
         let _ = ShowWindow(h, SW_SHOW);
+        if !IsWindowVisible(h).as_bool() {
+            let _ = ShowWindow(h, SW_SHOW);
+        }
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
-            if msg.hwnd == edit && msg.message == WM_KEYDOWN && matches!(msg.wParam.0, 13 | 27) {
+            if msg.hwnd == edit
+                && ((msg.message == WM_KEYDOWN
+                    && GetKeyState(0x11) < 0
+                    && matches!(msg.wParam.0, 9 | 0xbc | 0x46))
+                    || msg.message == WM_SYSKEYDOWN
+                    || msg.message == WM_KEYDOWN && msg.wParam.0 == 0x74)
+            {
+                SendMessageW(h, msg.message, Some(msg.wParam), Some(msg.lParam));
+                continue;
+            }
+            if msg.hwnd == edit && msg.message == WM_KEYDOWN && matches!(msg.wParam.0, 9 | 13 | 27)
+            {
                 if msg.wParam.0 == 27 {
                     SetWindowTextW(edit, w!(""))?;
                 }
@@ -658,6 +736,7 @@ pub fn run() -> Result<()> {
             a.save().map_err(windows::core::Error::from)?;
         }
         let _ = DestroyWindow(h);
+        let _ = DeleteObject(font.into());
         Ok(())
     }
 }
