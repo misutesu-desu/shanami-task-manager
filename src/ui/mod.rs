@@ -17,6 +17,7 @@ use windows::{
 mod animation;
 mod canvas;
 mod graphs;
+mod instance;
 mod keyboard;
 mod pages;
 #[path = "../settings/mod.rs"]
@@ -666,7 +667,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             true
         });
         if handled {
-            LRESULT(0)
+            LRESULT(isize::from(m == SHOW))
         } else {
             DefWindowProcW(h, m, w, l)
         }
@@ -675,24 +676,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
 pub fn run() -> Result<()> {
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-        let _lock = Owned::new(CreateMutexW(
-            None,
-            false,
+        let Some(_lock) = instance::acquire(
             w!(r"Local\Shanami.TaskManager.Instance"),
-        )?);
-        if GetLastError() == ERROR_ALREADY_EXISTS {
-            for _ in 0..50 {
-                if let Ok(h) = FindWindowW(CLASS, None) {
-                    let mut pid = 0;
-                    GetWindowThreadProcessId(h, Some(&mut pid));
-                    let _ = AllowSetForegroundWindow(pid);
-                    PostMessageW(Some(h), SHOW, WPARAM(0), LPARAM(0))?;
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(30));
-            }
+            instance::activate,
+        )?
+        else {
             return Ok(());
-        }
+        };
         let instance = HINSTANCE(GetModuleHandleW(None)?.0);
         let wc = WNDCLASSW {
             hInstance: instance,
