@@ -522,15 +522,26 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             });
         }
         if m == SHOW {
-            let _ = ShowWindow(
-                h,
-                if IsIconic(h).as_bool() {
-                    SW_RESTORE
-                } else {
-                    SW_SHOW
-                },
-            );
-            let _ = SetForegroundWindow(h);
+            if IsIconic(h).as_bool() {
+                let _ = ShowWindow(h, SW_RESTORE);
+            } else if !IsWindowVisible(h).as_bool() {
+                let _ = ShowWindow(h, SW_SHOW);
+            }
+            let popup = GetLastActivePopup(h);
+            let target = if IsWindowVisible(popup).as_bool() {
+                popup
+            } else {
+                h
+            };
+            if !SetForegroundWindow(target).as_bool() && GetForegroundWindow() != target {
+                let _ = FlashWindowEx(&FLASHWINFO {
+                    cbSize: size_of::<FLASHWINFO>() as u32,
+                    hwnd: h,
+                    dwFlags: FLASHW_TRAY,
+                    uCount: 3,
+                    dwTimeout: 0,
+                });
+            }
         }
         let handled = APP.with(|cell| {
             let Ok(mut state) = cell.try_borrow_mut() else {
@@ -573,7 +584,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 WM_SIZE | SHOW => {
                     let paused = IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool();
-                    if a.paused != paused || m == SHOW {
+                    if m == SHOW && a.paused == paused {
+                        return true;
+                    }
+                    if a.paused != paused {
                         a.paused = paused;
                         a.request()
                     }
@@ -666,8 +680,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
             redraw(h);
             true
         });
-        if handled {
-            LRESULT(isize::from(m == SHOW))
+        if m == SHOW {
+            LRESULT(isize::from(
+                IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool(),
+            ))
+        } else if handled {
+            LRESULT(0)
         } else {
             DefWindowProcW(h, m, w, l)
         }
