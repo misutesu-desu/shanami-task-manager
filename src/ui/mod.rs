@@ -16,6 +16,8 @@ use windows::{
 };
 mod canvas;
 mod graphs;
+#[path = "../settings/mod.rs"]
+mod settings;
 mod table;
 use canvas::*;
 const CLASS: PCWSTR = w!("Shanami.TaskManager.Main");
@@ -93,6 +95,7 @@ struct App {
     error: String,
     interval: u32,
     confirm: bool,
+    top: bool,
     animation: Option<(Instant, i32)>,
     paused: bool,
 }
@@ -285,6 +288,15 @@ impl App {
                         tr("Kapalı", "Off")
                     }
                 ),
+                format!(
+                    "{}     {}",
+                    tr("Her zaman üstte", "Always on top"),
+                    if self.top {
+                        tr("Açık", "On")
+                    } else {
+                        tr("Kapalı", "Off")
+                    }
+                ),
                 tr("Tamamen çık", "Exit Shanami").into(),
             ]
             .iter()
@@ -387,6 +399,9 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 }
                 WM_SETTINGCHANGE | WM_THEMECHANGED => a.dark = dark_mode(h),
                 WM_CLOSE => {
+                    if let Err(e) = a.save() {
+                        a.error = e.to_string()
+                    }
                     a.paused = true;
                     a.request();
                     a.canvas = None;
@@ -436,7 +451,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         match (y - 86) / 60 {
                             0 => a.interval = a.interval % 1000 + 100,
                             1 => a.confirm = !a.confirm,
-                            2 => PostQuitMessage(0),
+                            2 => a.set_top(!a.top),
+                            3 => PostQuitMessage(0),
                             _ => (),
                         }
                     }
@@ -499,15 +515,17 @@ pub fn run() -> Result<()> {
         };
         RegisterClassW(&wc);
         let dpi = GetDpiForSystem() as i32;
+        let prefs = settings::Prefs::load(dpi);
+        let [x, y, width, height] = prefs.bounds;
         let h = CreateWindowExW(
             Default::default(),
             CLASS,
             TITLE,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            1080 * dpi / 96,
-            710 * dpi / 96,
+            x,
+            y,
+            width,
+            height,
             None,
             None,
             Some(instance),
@@ -565,17 +583,19 @@ pub fn run() -> Result<()> {
             width: 0,
             height: 0,
             scale: 1.,
-            page: 0,
-            lists: [List::new(true), List::new(false)],
+            page: prefs.page,
+            lists: prefs.lists,
             scroll: 0,
             graph: VecDeque::new(),
             worker,
             error: String::new(),
-            interval: 1000,
-            confirm: true,
+            interval: prefs.interval,
+            confirm: prefs.confirm,
+            top: prefs.top,
             animation: None,
             paused: false,
         };
+        app.set_top(prefs.top);
         app.layout();
         app.request();
         APP.with(|cell| cell.replace(Some(app)));
@@ -592,7 +612,9 @@ pub fn run() -> Result<()> {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        APP.with(|cell| cell.take());
+        if let Some(a) = APP.with(|cell| cell.take()) {
+            a.save().map_err(windows::core::Error::from)?;
+        }
         let _ = DestroyWindow(h);
         Ok(())
     }
