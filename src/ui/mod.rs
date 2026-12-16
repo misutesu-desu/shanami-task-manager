@@ -110,7 +110,7 @@ struct App {
     graph: VecDeque<Sample>,
     grid: pages::Grid,
     focus_row: Option<usize>,
-    pending: Option<std::sync::mpsc::Receiver<io::Result<String>>>,
+    pending: Option<pages::Pending>,
     worker: Sampler<io::Result<Frame>>,
     error: String,
     interval: u32,
@@ -722,6 +722,14 @@ pub fn run() -> Result<()> {
             }
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
+            // Nested menu loops can dispatch the completion message while App is borrowed.
+            APP.with(|cell| {
+                if let Some(app) = cell.borrow_mut().as_mut()
+                    && app.pending.is_some()
+                {
+                    app.complete();
+                }
+            });
         }
         if let Some(a) = APP.with(|cell| cell.take()) {
             a.save().map_err(windows::core::Error::from)?;

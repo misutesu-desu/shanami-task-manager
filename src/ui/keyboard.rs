@@ -101,7 +101,7 @@ impl App {
                 }
             }
             4 => self.background(updates::run),
-            5 => unsafe { PostQuitMessage(0) },
+            5 => self.exit(),
             _ => (),
         }
     }

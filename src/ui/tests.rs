@@ -107,6 +107,33 @@ fn render_locales_and_themes() -> Result<()> {
                 }
             }
         }
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.pending = Some(pages::Pending {
+            result: rx,
+            service: true,
+            exit_after_success: false,
+        });
+        app.setting(5);
+        app.complete();
+        assert!(app.pending.as_ref().unwrap().exit_after_success);
+        tx.send(Err(io::ErrorKind::PermissionDenied.into()))
+            .unwrap();
+        app.complete();
+        assert!(app.pending.is_none());
+        assert_eq!(app.error, "Access denied");
+        let mut msg = MSG::default();
+        assert!(!PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool());
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.pending = Some(pages::Pending {
+            result: rx,
+            service: true,
+            exit_after_success: false,
+        });
+        app.setting(5);
+        tx.send(Ok(String::new())).unwrap();
+        app.complete();
+        assert!(PeekMessageW(&mut msg, None, WM_QUIT, WM_QUIT, PM_REMOVE).as_bool());
+        assert_eq!(msg.message, WM_QUIT);
         drop(app);
         DestroyWindow(h)?;
     }

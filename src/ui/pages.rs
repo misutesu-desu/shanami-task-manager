@@ -1,5 +1,11 @@
 use super::*;
 use shanami_task_manager::windows::{services::*, sessions::*, startup};
+pub(super) struct Pending {
+    pub(super) result: std::sync::mpsc::Receiver<io::Result<String>>,
+    pub(super) service: bool,
+    pub(super) exit_after_success: bool,
+}
+
 #[derive(Default)]
 pub struct Grid {
     pub headers: Vec<(&'static str, i32)>,
@@ -203,12 +209,37 @@ impl App {
             self.background(move || change(&name, op).map(|_| String::new()));
         }
     }
+    pub fn exit(&mut self) {
+        if let Some(pending) = self.pending.as_mut()
+            && pending.service
+        {
+            pending.exit_after_success = true;
+            self.error = tr(
+                "Hizmet işlemi tamamlanınca çıkılacak.",
+                "Shanami will exit when the service operation finishes.",
+            )
+            .into();
+            return;
+        }
+        unsafe {
+            PostQuitMessage(0);
+        }
+    }
     pub fn background(&mut self, job: impl FnOnce() -> io::Result<String> + Send + 'static) {
         if self.pending.is_some() {
+            self.error = tr(
+                "Önceki işlem sürüyor.",
+                "Previous operation still in progress.",
+            )
+            .into();
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        self.pending = Some(rx);
+        self.pending = Some(Pending {
+            result: rx,
+            service: self.page == 6,
+            exit_after_success: false,
+        });
         let raw = self.hwnd.0 as usize;
         self.error = tr("İşlem sürüyor…", "Working…").into();
         std::thread::spawn(move || {
@@ -219,9 +250,21 @@ impl App {
         });
     }
     pub fn complete(&mut self) {
-        if let Some(rx) = self.pending.take()
-            && let Ok(result) = rx.try_recv()
-        {
+        if let Some(pending) = self.pending.as_ref() {
+            let result = match pending.result.try_recv() {
+                Ok(result) => result,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(io::Error::other(tr(
+                    "İşlem kesildi.",
+                    "Operation interrupted.",
+                ))),
+            };
+            let exit = pending.exit_after_success && result.is_ok();
+            self.pending = None;
+            if exit {
+                self.exit();
+                return;
+            }
             self.error = result.unwrap_or_else(|e| {
                 if e.kind() == io::ErrorKind::PermissionDenied {
                     tr("Erişim reddedildi", "Access denied").into()
@@ -230,6 +273,7 @@ impl App {
                 }
             });
             self.request();
+            redraw(self.hwnd);
         }
     }
 }
