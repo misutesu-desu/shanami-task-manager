@@ -33,6 +33,21 @@ fn render_locales_and_themes() -> Result<()> {
         )?;
         let mut app = App::create(h, edit, settings::Prefs::parse("", 96))?;
         app.layout();
+        for (dpi, height) in [(96, -14), (144, -21), (192, -28)] {
+            app.resize_search_font(dpi);
+            let mut font = LOGFONTW::default();
+            let size = size_of::<LOGFONTW>() as i32;
+            assert_eq!(
+                GetObjectW(app.font.into(), size, Some((&raw mut font).cast())),
+                size
+            );
+            assert_eq!(font.lfHeight, height);
+            assert_eq!(
+                SendMessageW(edit, WM_GETFONT, None, None).0,
+                app.font.0 as isize
+            );
+        }
+        app.resize_search_font(GetDpiForWindow(h) as i32);
         app.height = 140 + 32 * 5 + 27;
         app.scroll = 3;
         assert_eq!(app.row_at(123), None);

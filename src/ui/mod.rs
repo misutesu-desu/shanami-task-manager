@@ -159,12 +159,50 @@ impl App {
         };
         let _ = self.worker.configure(d, self.interval);
     }
+    fn resize_search_font(&mut self, dpi: i32) {
+        unsafe {
+            let font = CreateFontW(
+                -14 * dpi / 96,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            if font.is_invalid() {
+                return;
+            }
+            SendMessageW(
+                self.edit,
+                WM_SETFONT,
+                Some(WPARAM(font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            let previous = std::mem::replace(&mut self.font, font);
+            if !previous.is_invalid() {
+                let _ = DeleteObject(previous.into());
+            }
+        }
+    }
     fn layout(&mut self) {
         self.painted.clear();
         unsafe {
             let mut r = RECT::default();
             let _ = GetClientRect(self.hwnd, &mut r);
-            self.scale = GetDpiForWindow(self.hwnd) as f32 / 96.;
+            let dpi = GetDpiForWindow(self.hwnd) as i32;
+            let scale = dpi as f32 / 96.;
+            if self.font.is_invalid() || self.scale != scale {
+                self.resize_search_font(dpi);
+            }
+            self.scale = scale;
             let px = |v: i32| (v as f32 * self.scale) as i32;
             self.width = (r.right as f32 / self.scale) as i32;
             self.height = (r.bottom as f32 / self.scale) as i32;
@@ -763,7 +801,6 @@ pub fn run() -> Result<()> {
 impl App {
     fn create(h: HWND, edit: HWND, prefs: settings::Prefs) -> Result<Self> {
         unsafe {
-            let dpi = GetDpiForWindow(h) as i32;
             let raw = h.0 as usize;
             let worker = Sampler::new(
                 || {
@@ -792,30 +829,8 @@ impl App {
                 },
             )
             .map_err(windows::core::Error::from)?;
-            let font = CreateFontW(
-                -14 * dpi / 96,
-                0,
-                0,
-                0,
-                400,
-                0,
-                0,
-                0,
-                DEFAULT_CHARSET,
-                OUT_DEFAULT_PRECIS,
-                CLIP_DEFAULT_PRECIS,
-                CLEARTYPE_QUALITY,
-                0,
-                w!("Segoe UI"),
-            );
-            SendMessageW(
-                edit,
-                WM_SETFONT,
-                Some(WPARAM(font.0 as usize)),
-                Some(LPARAM(1)),
-            );
             let app = App {
-                font,
+                font: HFONT::default(),
                 hwnd: h,
                 edit,
                 canvas: None,
@@ -853,7 +868,9 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         unsafe {
-            let _ = DeleteObject(self.font.into());
+            if !self.font.is_invalid() {
+                let _ = DeleteObject(self.font.into());
+            }
         }
     }
 }
