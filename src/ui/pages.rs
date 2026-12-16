@@ -101,7 +101,7 @@ impl App {
         c.fill([220, 84, self.width - 240, self.height - 100], c.card, 9.);
         if let Some(index) = self.focus_row.and_then(|i| i.checked_sub(self.scroll)) {
             let y = 124 + index as i32 * 32;
-            if y + 32 <= self.height - 16 {
+            if index < self.visible_rows() {
                 c.fill([225, y, self.width - 252, 32], c.active, 4.);
                 c.fill([225, y + 6, 3, 20], c.accent, 1.);
             }
@@ -112,7 +112,7 @@ impl App {
             c.label([x, 84, width - 10, 40], name, 2, c.sub);
             for (j, row) in g.rows.iter().skip(self.scroll).enumerate() {
                 let y = 124 + j as i32 * 32;
-                if y + 32 > self.height - 16 {
+                if j >= self.visible_rows() {
                     break;
                 }
                 c.label([x, y, width - 10, 32], &row[i], 1, c.ink);
@@ -120,6 +120,7 @@ impl App {
             x += width;
         }
         c.fill([221, 123, self.width - 242, 1], c.line, 0.);
+        self.paint_scroll(c, g.rows.len());
         if g.rows.is_empty() && self.error.is_empty() {
             c.label(
                 [236, 142, self.width - 280, 40],

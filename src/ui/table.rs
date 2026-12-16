@@ -75,7 +75,8 @@ impl App {
         out
     }
     pub(super) fn visible_rows(&self) -> usize {
-        ((self.height - 140) / 32).max(0) as usize
+        let bottom = if self.error.is_empty() { 16 } else { 44 };
+        ((self.height - bottom - 124) / 32).max(0) as usize
     }
     pub(super) fn row_at(&self, y: i32) -> Option<usize> {
         if y < 124 {
@@ -122,7 +123,7 @@ impl App {
         let slots = self.slots();
         for (j, slot) in slots.iter().enumerate().skip(self.scroll) {
             let y = 124 + (j - self.scroll) as i32 * 32;
-            if y + 32 > self.height - 16 {
+            if j - self.scroll >= self.visible_rows() {
                 break;
             }
             let Some(index) = slot else {
@@ -176,14 +177,25 @@ impl App {
                 );
             }
         }
-        let max = self.limit();
-        if max > 0 {
-            let h = self.height - 154;
-            let size = (h * h / (slots.len() as i32 * 32)).max(25);
+        if l.visible.is_empty() && !l.rows.is_empty() && self.error.is_empty() {
+            c.label(
+                [236, 142, self.width - 280, 40],
+                tr("Filtreyle eşleşen işlem yok", "No matching processes"),
+                0,
+                c.sub,
+            );
+        }
+        self.paint_scroll(c, slots.len());
+    }
+    pub(super) fn paint_scroll(&self, c: &Canvas, rows: usize) {
+        let max = rows.saturating_sub(self.visible_rows());
+        if max > 0 && self.visible_rows() > 0 {
+            let h = self.visible_rows() as i32 * 32 - 8;
+            let size = (h * h / (rows as i32 * 32)).max(25);
             c.fill(
                 [
                     self.width - 26,
-                    128 + (h - size) * self.scroll as i32 / max as i32,
+                    128 + ((h - size) as usize * self.scroll.min(max) / max) as i32,
                     4,
                     size,
                 ],
