@@ -3,4 +3,6 @@ compile_error!("Shanami requires Windows x64");
 
 pub mod collect;
 pub mod model;
+pub mod processes;
 pub mod sampling;
+pub mod windows;
