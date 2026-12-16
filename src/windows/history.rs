@@ -62,7 +62,7 @@ fn parse(reader: impl BufRead, cancel: &dyn Fn() -> bool) -> io::Result<History>
         let Some(time) = fields[timestamp].get(..19) else {
             continue;
         };
-        if name.is_empty() || !time.contains('T') {
+        if name.starts_with("EMI_") || name.is_empty() || !time.contains('T') {
             continue;
         }
         if start.is_empty() || time < start.as_str() {

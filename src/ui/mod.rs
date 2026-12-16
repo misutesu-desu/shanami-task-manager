@@ -56,6 +56,7 @@ fn names() -> [&'static str; 8] {
         tr("Ayarlar", "Settings"),
     ]
 }
+thread_local! {static EDIT_DARK:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 fn dark_mode(hwnd: HWND) -> bool {
     unsafe {
         let mut light = 1u32;
@@ -69,6 +70,7 @@ fn dark_mode(hwnd: HWND) -> bool {
             Some(&mut 4),
         );
         let dark = i32::from(light == 0);
+        EDIT_DARK.set(dark != 0);
         let _ = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
@@ -147,10 +149,10 @@ impl App {
             self.canvas = None;
             let _ = MoveWindow(
                 self.edit,
-                px(self.width - 351),
-                px(24),
-                px(325),
-                px(30),
+                px(self.width - 330),
+                px(29),
+                px(298),
+                px(21),
                 true,
             );
             let _ = ShowWindow(
@@ -272,6 +274,17 @@ impl App {
         }
         c.label([224, 13, 290, 50], names()[self.page], 3, c.ink);
         if self.processes() {
+            c.fill([self.width - 369, 20, 349, 38], c.card, 7.);
+            c.label([self.width - 358, 20, 25, 38], "\u{e721}", 4, c.sub);
+            c.fill(
+                [self.width - 365, 57, 340, 1],
+                if unsafe { GetFocus() } == self.edit {
+                    c.accent
+                } else {
+                    c.line
+                },
+                0.,
+            );
             self.paint_list(c)
         } else if self.page == 1 {
             c.label(
@@ -374,6 +387,15 @@ fn refresh_ms(hwnd: HWND) -> u32 {
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
+        if m == WM_CTLCOLOREDIT {
+            let dc = HDC(w.0 as *mut _);
+            let dark = EDIT_DARK.get();
+            let bg = COLORREF(if dark { 0x292424 } else { 0xffffff });
+            SetBkColor(dc, bg);
+            SetDCBrushColor(dc, bg);
+            SetTextColor(dc, COLORREF(if dark { 0xfaf7f7 } else { 0x272120 }));
+            return LRESULT(GetStockObject(DC_BRUSH).0 as isize);
+        }
         if m == WM_DESTROY {
             PostQuitMessage(0);
             return LRESULT(0);
@@ -438,7 +460,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     let _ = EndPaint(h, &ps);
                     return true;
                 }
-                WM_SETTINGCHANGE | WM_THEMECHANGED => a.dark = dark_mode(h),
+                WM_SETTINGCHANGE | WM_THEMECHANGED => {
+                    a.dark = dark_mode(h);
+                    redraw(a.edit);
+                }
                 WM_CLOSE => {
                     if let Err(e) = a.save() {
                         a.error = e.to_string()
@@ -612,7 +637,7 @@ pub fn run() -> Result<()> {
             None,
         )?;
         let edit = CreateWindowExW(
-            WS_EX_CLIENTEDGE,
+            Default::default(),
             w!("EDIT"),
             None,
             WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
