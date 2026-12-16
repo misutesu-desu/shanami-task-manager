@@ -20,6 +20,8 @@ mod pages;
 #[path = "../settings/mod.rs"]
 mod settings;
 mod table;
+#[path = "../updates/mod.rs"]
+mod updates;
 use canvas::*;
 const CLASS: PCWSTR = w!("Shanami.TaskManager.Main");
 const TITLE: PCWSTR = w!("Shanami Task Manager");
@@ -315,6 +317,11 @@ impl App {
                         None => "—",
                     }
                 ),
+                format!(
+                    "{}     v{}",
+                    tr("Güncellemeleri denetle", "Check for updates"),
+                    env!("CARGO_PKG_VERSION")
+                ),
                 tr("Tamamen çık", "Exit Shanami").into(),
             ]
             .iter()
@@ -502,7 +509,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                                     }
                                 }
                             }
-                            4 => PostQuitMessage(0),
+                            4 => a.background(updates::run),
+                            5 => PostQuitMessage(0),
                             _ => (),
                         }
                     }
