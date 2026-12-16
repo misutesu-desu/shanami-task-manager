@@ -117,7 +117,7 @@ pub fn service_grid() -> io::Result<Grid> {
     Ok(grid)
 }
 impl App {
-    pub fn paint_grid(&self, c: &Canvas) {
+    pub fn paint_grid(&self, c: &Canvas, painted: &mut Vec<PaintedRow>) {
         let g = &self.grid;
         c.label([226, 53, self.width - 255, 25], &g.note, 1, c.sub);
         c.fill([220, 84, self.width - 240, self.height - 100], c.card, 9.);
@@ -136,6 +136,13 @@ impl App {
                 let y = 124 + j as i32 * 32;
                 if j >= self.visible_rows() {
                     break;
+                }
+                if i == 0 {
+                    match self.page {
+                        3 => painted.push(PaintedRow::Startup(g.startup[self.scroll + j].clone())),
+                        6 => painted.push(PaintedRow::Service(row[0].clone())),
+                        _ => (),
+                    }
                 }
                 c.label([x, y, width - 10, 32], &row[i], 1, c.ink);
             }
@@ -160,9 +167,22 @@ impl App {
         let Some(i) = self.row_at(y) else {
             return;
         };
-        self.focus_row = (i < self.grid.rows.len()).then_some(i);
-        if right {
-            self.grid_menu(i)
+        self.focus_row = match (self.page, self.painted.get(i - self.scroll)) {
+            (3, Some(PaintedRow::Startup(entry))) => self
+                .grid
+                .startup
+                .iter()
+                .position(|current| current == entry),
+            (6, Some(PaintedRow::Service(name))) => self
+                .grid
+                .rows
+                .iter()
+                .position(|current| current.first() == Some(name)),
+            (3 | 6, _) => None,
+            _ => (i < self.grid.rows.len()).then_some(i),
+        };
+        if right && let Some(index) = self.focus_row {
+            self.grid_menu(index)
         }
     }
     pub fn grid_menu(&mut self, i: usize) {

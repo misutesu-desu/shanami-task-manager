@@ -105,6 +105,32 @@ fn render_locales_and_themes() -> Result<()> {
                     app.paint()?;
                     assert_eq!(app.canvas.as_ref().unwrap().dark, dark);
                 }
+                if app.processes() {
+                    let (offset, id) = app
+                        .painted
+                        .iter()
+                        .enumerate()
+                        .find_map(|(i, row)| match row {
+                            PaintedRow::Process(id) => Some((i, *id)),
+                            _ => None,
+                        })
+                        .unwrap();
+                    let y = 124 + offset as i32 * 32;
+                    app.list_mut().visible.reverse();
+                    app.click(240, y, false);
+                    assert_eq!(app.list().selected, Some(id));
+                    let index = app.list().visible[app.list().position().unwrap()];
+                    app.list_mut().rows[index].process.id.created_100ns += 1;
+                    app.click(240, y, false);
+                    assert_eq!(app.list().selected, None);
+                } else if page == Page::Services {
+                    app.grid.rows.reverse();
+                    app.grid_click(124, false);
+                    assert_eq!(app.focus_row, Some(app.grid.rows.len() - 1));
+                    app.grid.rows.pop();
+                    app.grid_click(124, false);
+                    assert_eq!(app.focus_row, None);
+                }
             }
         }
         let (tx, rx) = std::sync::mpsc::channel();

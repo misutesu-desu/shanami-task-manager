@@ -93,7 +93,7 @@ impl App {
         })
         .saturating_sub(self.visible_rows())
     }
-    pub fn paint_list(&self, c: &Canvas) {
+    pub fn paint_list(&self, c: &Canvas, painted: &mut Vec<PaintedRow>) {
         let l = self.list();
         let columns = self.columns();
         c.label(
@@ -127,6 +127,7 @@ impl App {
                 break;
             }
             let Some(index) = slot else {
+                painted.push(PaintedRow::Group);
                 if let Some(r) = slots.get(j + 1).and_then(|n| l.at((*n)?)) {
                     let name = match r.group {
                         Group::App => tr("Uygulamalar", "Apps"),
@@ -137,7 +138,8 @@ impl App {
                 }
                 continue;
             };
-            let Some(r) = l.at(*index) else { continue };
+            let Some(r) = l.at(*index) else { break };
+            painted.push(PaintedRow::Process(r.process.id));
             let selected = l.selected == Some(r.process.id);
             if selected {
                 c.fill([225, y, self.width - 252, 32], c.active, 4.);
@@ -226,10 +228,18 @@ impl App {
             }
             self.list_mut().rebuild();
             self.request();
-        } else if let Some(row) = self.row_at(y)
-            && let Some(Some(i)) = self.slots().get(row)
-        {
-            self.list_mut().select(*i);
+        } else if let Some(row) = self.row_at(y) {
+            // The sampler can reorder the list between the last paint and mouse input.
+            let target = match self.painted.get(row - self.scroll) {
+                Some(PaintedRow::Process(id)) => Some(*id),
+                _ => None,
+            };
+            let list = self.list_mut();
+            list.selected = target;
+            if list.position().is_none() {
+                list.selected = None;
+                return;
+            }
             if right {
                 self.process_menu()
             }

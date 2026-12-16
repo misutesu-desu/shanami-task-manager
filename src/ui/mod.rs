@@ -95,6 +95,12 @@ enum Frame {
     Graph(Sample),
     Grid(pages::Grid),
 }
+enum PaintedRow {
+    Group,
+    Process(shanami_task_manager::model::Identity),
+    Service(String),
+    Startup(shanami_task_manager::windows::startup::Entry),
+}
 struct App {
     font: HFONT,
     hwnd: HWND,
@@ -110,6 +116,7 @@ struct App {
     graph: VecDeque<Sample>,
     grid: pages::Grid,
     focus_row: Option<usize>,
+    painted: Vec<PaintedRow>,
     pending: Option<pages::Pending>,
     worker: Sampler<io::Result<Frame>>,
     error: String,
@@ -152,6 +159,7 @@ impl App {
         let _ = self.worker.configure(d, self.interval);
     }
     fn layout(&mut self) {
+        self.painted.clear();
         unsafe {
             let mut r = RECT::default();
             let _ = GetClientRect(self.hwnd, &mut r);
@@ -256,6 +264,8 @@ impl App {
         {
             self.canvas = Some(Canvas::new(self.hwnd, self.dark, self.page == 1)?);
         }
+        let mut painted = std::mem::take(&mut self.painted);
+        painted.clear();
         let c = self.canvas.as_ref().unwrap();
         c.begin();
         c.fill([0, 0, 201, self.height], c.card, 0.);
@@ -308,7 +318,7 @@ impl App {
                 },
                 0.,
             );
-            self.paint_list(c)
+            self.paint_list(c, &mut painted)
         } else if self.page == 1 {
             c.label(
                 [self.width - 170, 18, 150, 40],
@@ -318,7 +328,7 @@ impl App {
             );
             graphs::draw(c, self)
         } else if self.page != 7 {
-            self.paint_grid(c)
+            self.paint_grid(c, &mut painted)
         } else if self.page == 7 {
             for (i, s) in [
                 format!(
@@ -385,7 +395,9 @@ impl App {
                 c.accent,
             );
         }
-        c.end()
+        c.end()?;
+        self.painted = painted;
+        Ok(())
     }
 }
 fn refresh_hz(hwnd: HWND) -> u32 {
@@ -808,6 +820,7 @@ impl App {
                 graph: VecDeque::new(),
                 grid: pages::Grid::default(),
                 focus_row: None,
+                painted: Vec::new(),
                 pending: None,
                 worker,
                 error: String::new(),
