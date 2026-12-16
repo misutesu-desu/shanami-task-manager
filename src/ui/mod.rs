@@ -37,7 +37,15 @@ const PAGES: [Page; 8] = [
     Page::Services,
     Page::Settings,
 ];
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+thread_local! {static TEST_LANG:std::cell::Cell<Option<bool>>=const{std::cell::Cell::new(None)};}
 fn tr<'a>(turkish: &'a str, english: &'a str) -> &'a str {
+    #[cfg(test)]
+    if let Some(t) = TEST_LANG.get() {
+        return if t { turkish } else { english };
+    }
     if unsafe { GetUserDefaultUILanguage() } & 1023 == 31 {
         turkish
     } else {
@@ -86,6 +94,7 @@ enum Frame {
     Grid(pages::Grid),
 }
 struct App {
+    font: HFONT,
     hwnd: HWND,
     edit: HWND,
     canvas: Option<Canvas>,
@@ -660,82 +669,8 @@ pub fn run() -> Result<()> {
             Some(WPARAM(1)),
             Some(LPARAM(hint.as_ptr() as isize)),
         );
-        let raw = h.0 as usize;
-        let worker = Sampler::new(
-            || {
-                let mut source = ProcessSource::default();
-                let mut counters = None;
-                move |d, cancel| {
-                    if matches!(d, Demand::Performance) {
-                        return Ok(Frame::Graph(
-                            counters.get_or_insert_with(Counters::start).read(),
-                        ));
-                    }
-                    counters = None;
-                    match d {
-                        Demand::Startup => pages::startup_grid().map(Frame::Grid),
-                        Demand::History => pages::history(cancel).map(Frame::Grid),
-                        Demand::Users => pages::users(&source.read(d, cancel)?).map(Frame::Grid),
-                        Demand::Services => pages::service_grid().map(Frame::Grid),
-                        _ => source.read(d, cancel).map(Frame::Rows),
-                    }
-                }
-            },
-            move || {
-                let _ = PostMessageW(Some(HWND(raw as *mut _)), READY, WPARAM(0), LPARAM(0));
-            },
-        )
-        .map_err(windows::core::Error::from)?;
-        let font = CreateFontW(
-            -14 * dpi / 96,
-            0,
-            0,
-            0,
-            400,
-            0,
-            0,
-            0,
-            DEFAULT_CHARSET,
-            OUT_DEFAULT_PRECIS,
-            CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY,
-            0,
-            w!("Segoe UI"),
-        );
-        SendMessageW(
-            edit,
-            WM_SETFONT,
-            Some(WPARAM(font.0 as usize)),
-            Some(LPARAM(1)),
-        );
-        let mut app = App {
-            hwnd: h,
-            edit,
-            canvas: None,
-            dark: dark_mode(h),
-            width: 0,
-            height: 0,
-            scale: 1.,
-            page: prefs.page,
-            lists: prefs.lists,
-            scroll: 0,
-            graph: VecDeque::new(),
-            grid: pages::Grid::default(),
-            pending: None,
-            worker,
-            error: String::new(),
-            interval: prefs.interval,
-            confirm: prefs.confirm,
-            top: prefs.top,
-            login: if prefs.page == 7 {
-                shanami_task_manager::windows::startup::at_login().ok()
-            } else {
-                None
-            },
-            animation: None,
-            paused: false,
-        };
-        app.set_top(prefs.top);
+        let mut app = App::create(h, edit, prefs)?;
+        app.set_top(app.top);
         app.layout();
         app.request();
         APP.with(|cell| cell.replace(Some(app)));
@@ -770,7 +705,100 @@ pub fn run() -> Result<()> {
             a.save().map_err(windows::core::Error::from)?;
         }
         let _ = DestroyWindow(h);
-        let _ = DeleteObject(font.into());
+
         Ok(())
+    }
+}
+impl App {
+    fn create(h: HWND, edit: HWND, prefs: settings::Prefs) -> Result<Self> {
+        unsafe {
+            let dpi = GetDpiForWindow(h) as i32;
+            let raw = h.0 as usize;
+            let worker = Sampler::new(
+                || {
+                    let mut source = ProcessSource::default();
+                    let mut counters = None;
+                    move |d, cancel| {
+                        if matches!(d, Demand::Performance) {
+                            return Ok(Frame::Graph(
+                                counters.get_or_insert_with(Counters::start).read(),
+                            ));
+                        }
+                        counters = None;
+                        match d {
+                            Demand::Startup => pages::startup_grid().map(Frame::Grid),
+                            Demand::History => pages::history(cancel).map(Frame::Grid),
+                            Demand::Users => {
+                                pages::users(&source.read(d, cancel)?).map(Frame::Grid)
+                            }
+                            Demand::Services => pages::service_grid().map(Frame::Grid),
+                            _ => source.read(d, cancel).map(Frame::Rows),
+                        }
+                    }
+                },
+                move || {
+                    let _ = PostMessageW(Some(HWND(raw as *mut _)), READY, WPARAM(0), LPARAM(0));
+                },
+            )
+            .map_err(windows::core::Error::from)?;
+            let font = CreateFontW(
+                -14 * dpi / 96,
+                0,
+                0,
+                0,
+                400,
+                0,
+                0,
+                0,
+                DEFAULT_CHARSET,
+                OUT_DEFAULT_PRECIS,
+                CLIP_DEFAULT_PRECIS,
+                CLEARTYPE_QUALITY,
+                0,
+                w!("Segoe UI"),
+            );
+            SendMessageW(
+                edit,
+                WM_SETFONT,
+                Some(WPARAM(font.0 as usize)),
+                Some(LPARAM(1)),
+            );
+            let app = App {
+                font,
+                hwnd: h,
+                edit,
+                canvas: None,
+                dark: dark_mode(h),
+                width: 0,
+                height: 0,
+                scale: 1.,
+                page: prefs.page,
+                lists: prefs.lists,
+                scroll: 0,
+                graph: VecDeque::new(),
+                grid: pages::Grid::default(),
+                pending: None,
+                worker,
+                error: String::new(),
+                interval: prefs.interval,
+                confirm: prefs.confirm,
+                top: prefs.top,
+                login: if prefs.page == 7 {
+                    shanami_task_manager::windows::startup::at_login().ok()
+                } else {
+                    None
+                },
+                animation: None,
+                paused: false,
+            };
+            Ok(app)
+        }
+    }
+}
+impl Drop for App {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.font.into());
+        }
     }
 }

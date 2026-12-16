@@ -19,7 +19,7 @@ impl Prefs {
         let text = file().and_then(fs::read_to_string).unwrap_or_default();
         Self::parse(&text, dpi)
     }
-    fn parse(text: &str, dpi: i32) -> Self {
+    pub(super) fn parse(text: &str, dpi: i32) -> Self {
         let mut it = text.split_whitespace().map(|v| v.parse::<i32>().ok());
         let mut next = |default| it.next().flatten().unwrap_or(default);
         let mut bounds = [next(CW_USEDEFAULT), next(CW_USEDEFAULT), next(0), next(0)];

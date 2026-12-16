@@ -1,0 +1,81 @@
+use super::*;
+
+#[test]
+fn render_locales_and_themes() -> Result<()> {
+    unsafe {
+        let h = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            None,
+            WS_POPUP,
+            0,
+            0,
+            1280,
+            830,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let edit = CreateWindowExW(
+            Default::default(),
+            w!("EDIT"),
+            None,
+            WS_CHILD,
+            0,
+            0,
+            10,
+            10,
+            Some(h),
+            None,
+            None,
+            None,
+        )?;
+        let mut app = App::create(h, edit, settings::Prefs::parse("", 96))?;
+        app.layout();
+        let mut source = ProcessSource::default();
+        let counters = Counters::start();
+        app.graph.push_back(counters.read());
+        let history = shanami_task_manager::windows::history::read(&|| false);
+        app.graph.push_back(counters.read());
+        for turkish in [true, false] {
+            TEST_LANG.set(Some(turkish));
+            assert_eq!(names()[0], if turkish { "İşlemler" } else { "Processes" });
+            for (index, page) in PAGES.into_iter().enumerate() {
+                app.page = index;
+                app.error.clear();
+                match page {
+                    Page::Processes | Page::Details => {
+                        let l = app.list_mut();
+                        let d =
+                            Demand::for_page(page, l.fields(), l.query.required(l.sort), vec![])
+                                .unwrap();
+                        l.refresh(source.read(&d, &|| false)?);
+                        assert!(!l.visible.is_empty());
+                    }
+                    Page::Performance => assert!(app.graph.back().unwrap().values[1].is_some()),
+                    Page::History => match &history {
+                        Ok(g) => app.grid = pages::usage_grid(g),
+                        Err(e) => app.error = e.to_string(),
+                    },
+                    Page::Users => {
+                        app.grid = pages::users(&source.read(&Demand::Users, &|| false)?)?
+                    }
+                    Page::Services => app.grid = pages::service_grid()?,
+                    Page::Startup => app.grid = pages::startup_grid()?,
+                    Page::Settings => {
+                        app.login = shanami_task_manager::windows::startup::at_login().ok()
+                    }
+                }
+                for dark in [true, false] {
+                    app.dark = dark;
+                    app.paint()?;
+                    assert_eq!(app.canvas.as_ref().unwrap().dark, dark);
+                }
+            }
+        }
+        drop(app);
+        DestroyWindow(h)?;
+    }
+    Ok(())
+}

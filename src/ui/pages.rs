@@ -190,6 +190,9 @@ pub fn history(cancel: &dyn Fn() -> bool) -> io::Result<Grid> {
             ),
         )
     })?;
+    Ok(usage_grid(&h))
+}
+pub fn usage_grid(h: &shanami_task_manager::windows::history::History) -> Grid {
     let mut grid = Grid {
         headers: vec![
             (tr("Uygulama", "App"), 45),
@@ -210,7 +213,7 @@ pub fn history(cancel: &dyn Fn() -> bool) -> io::Result<Grid> {
         ..Grid::default()
     };
     let number = |v: Option<u64>| v.map_or_else(|| "—".into(), |n| n.to_string());
-    for row in h.entries {
+    for row in &h.entries {
         let name = row.name.rsplit('\\').next().unwrap_or(&row.name);
         let time = row.duration.map_or_else(
             || "—".into(),
@@ -226,7 +229,7 @@ pub fn history(cancel: &dyn Fn() -> bool) -> io::Result<Grid> {
         grid.rows
             .push(vec![name.into(), time, number(row.cpu), number(row.total)]);
     }
-    Ok(grid)
+    grid
 }
 
 pub fn startup_grid() -> io::Result<Grid> {
