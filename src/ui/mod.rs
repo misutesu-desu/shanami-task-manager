@@ -258,7 +258,7 @@ impl App {
                 [24, y, 24, 39],
                 [
                     "\u{e9d9}", "\u{e9d2}", "\u{e81c}", "\u{e7e8}", "\u{e716}", "\u{e8fd}",
-                    "\u{e713}", "\u{e713}",
+                    "\u{e90f}", "\u{e713}",
                 ][i],
                 4,
                 color,
@@ -590,6 +590,7 @@ pub fn run() -> Result<()> {
             lpfnWndProc: Some(proc),
             lpszClassName: CLASS,
             hCursor: LoadCursorW(None, IDC_ARROW)?,
+            hIcon: LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1)))?,
             ..Default::default()
         };
         RegisterClassW(&wc);
