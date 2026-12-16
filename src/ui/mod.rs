@@ -16,6 +16,7 @@ use windows::{
 };
 mod canvas;
 mod graphs;
+mod keyboard;
 mod pages;
 #[path = "../settings/mod.rs"]
 mod settings;
@@ -107,6 +108,7 @@ struct App {
     scroll: usize,
     graph: VecDeque<Sample>,
     grid: pages::Grid,
+    focus_row: Option<usize>,
     pending: Option<std::sync::mpsc::Receiver<io::Result<String>>>,
     worker: Sampler<io::Result<Frame>>,
     error: String,
@@ -180,6 +182,7 @@ impl App {
         self.error.clear();
         self.graph.clear();
         self.grid = pages::Grid::default();
+        self.focus_row = None;
         self.layout();
         if self.processes() {
             self.search()
@@ -217,7 +220,10 @@ impl App {
     }
     fn receive(&mut self) {
         match self.worker.take() {
-            Some(Ok(Frame::Grid(g))) => self.grid = g,
+            Some(Ok(Frame::Grid(g))) => {
+                self.focus_row = self.grid.reselect(&g, self.page, self.focus_row);
+                self.grid = g;
+            }
             Some(Ok(Frame::Rows(r))) => self.list_mut().refresh(r),
             Some(Ok(Frame::Graph(s))) => {
                 while self
@@ -353,7 +359,15 @@ impl App {
             .enumerate()
             {
                 let y = 86 + i as i32 * 60;
-                c.fill([222, y, self.width - 244, 54], c.card, 8.);
+                c.fill(
+                    [222, y, self.width - 244, 54],
+                    if self.focus_row == Some(i) {
+                        c.active
+                    } else {
+                        c.card
+                    },
+                    8.,
+                );
                 c.label([241, y, self.width - 300, 54], s, 2, c.ink);
             }
         }
@@ -536,28 +550,24 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         }
                     } else if a.processes() {
                         a.click(x, y, m == WM_RBUTTONDOWN)
-                    } else if m == WM_RBUTTONDOWN {
-                        a.grid_click(y)
-                    } else if a.page == 7 && y >= 86 {
-                        match (y - 86) / 60 {
-                            0 => a.interval = a.interval % 1000 + 100,
-                            1 => a.confirm = !a.confirm,
-                            2 => a.set_top(!a.top),
-                            3 => {
-                                if let Some(enabled) = a.login {
-                                    match shanami_task_manager::windows::startup::login(!enabled) {
-                                        Ok(()) => a.login = Some(!enabled),
-                                        Err(e) => a.error = e.to_string(),
-                                    }
-                                }
-                            }
-                            4 => a.background(updates::run),
-                            5 => PostQuitMessage(0),
-                            _ => (),
+                    } else if a.page == 7 {
+                        if m == WM_LBUTTONDOWN
+                            && (222..a.width - 22).contains(&x)
+                            && (86..440).contains(&y)
+                            && (y - 86) % 60 < 54
+                        {
+                            a.setting(((y - 86) / 60) as usize)
                         }
+                    } else {
+                        a.grid_click(y, m == WM_RBUTTONDOWN)
                     }
                 }
                 WM_KEYDOWN | WM_SYSKEYDOWN => match w.0 {
+                    0x0d | 0x20 | 0x2e | 0x45 | 0x52 | 0x4f | 0x79 | 0x5d
+                        if l.0 & (1 << 30) != 0 =>
+                    {
+                        return true;
+                    }
                     0x09 if GetKeyState(0x11) < 0 => {
                         a.navigate((a.page + if GetKeyState(0x10) < 0 { 7 } else { 1 }) % 8)
                     }
@@ -569,17 +579,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     0x0d if GetKeyState(0x12) < 0 && a.processes() => a.action(4),
                     0x4f if GetKeyState(0x12) < 0 && a.processes() => a.action(3),
                     0xbc if GetKeyState(0x11) < 0 => a.navigate(7),
-                    0x21 => {
-                        a.scroll = a
-                            .scroll
-                            .saturating_sub(((a.height - 148) / 32).max(1) as usize)
+                    0x21..=0x24 | 0x26 | 0x28 => a.move_selection(w.0),
+                    0x79 if GetKeyState(0x10) < 0 => a.context_menu(),
+                    0x5d => a.context_menu(),
+                    0x20 | 0x0d if a.page == 7 => {
+                        if let Some(i) = a.focus_row {
+                            a.setting(i)
+                        }
                     }
-                    0x22 => {
-                        a.scroll =
-                            (a.scroll + ((a.height - 148) / 32).max(1) as usize).min(a.limit())
-                    }
-                    0x24 => a.scroll = 0,
-                    0x23 => a.scroll = a.limit(),
+                    0x0d if matches!(a.page, 3 | 6) => a.context_menu(),
                     0x31..=0x38 if GetKeyState(0x12) < 0 => a.navigate(w.0 - 0x31),
                     0x46 if (GetKeyState(0x11) < 0 || GetKeyState(0x12) < 0) && a.processes() => {
                         let _ = SetFocus(Some(a.edit));
@@ -587,7 +595,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     0x74 => a.request(),
                     0x2e if a.processes() => a.action(1),
-                    0x26 | 0x28 if a.processes() => a.step(w.0 == 0x28),
+
                     0x1b => {
                         let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
                     }
@@ -785,6 +793,7 @@ impl App {
                 scroll: 0,
                 graph: VecDeque::new(),
                 grid: pages::Grid::default(),
+                focus_row: None,
                 pending: None,
                 worker,
                 error: String::new(),

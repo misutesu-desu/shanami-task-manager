@@ -7,6 +7,25 @@ pub struct Grid {
     pub note: String,
     pub startup: Vec<startup::Entry>,
 }
+impl Grid {
+    pub fn reselect(&self, next: &Self, page: usize, index: Option<usize>) -> Option<usize> {
+        let i = index?;
+        if page == 3 {
+            let old = self.startup.get(i)?;
+            return next.startup.iter().position(|e| {
+                e.name == old.name
+                    && e.source == old.source
+                    && e.user == old.user
+                    && e.command == old.command
+            });
+        }
+        let old = self.rows.get(i)?;
+        let key = usize::from(page == 4);
+        next.rows
+            .iter()
+            .position(|r| r.get(key) == old.get(key) && (page != 4 || r.first() == old.first()))
+    }
+}
 pub fn users(rows: &[Row]) -> io::Result<Grid> {
     let mut grid = Grid {
         headers: vec![
@@ -80,6 +99,13 @@ impl App {
         let g = &self.grid;
         c.label([226, 53, self.width - 255, 25], &g.note, 1, c.sub);
         c.fill([220, 84, self.width - 240, self.height - 100], c.card, 9.);
+        if let Some(index) = self.focus_row.and_then(|i| i.checked_sub(self.scroll)) {
+            let y = 124 + index as i32 * 32;
+            if y + 32 <= self.height - 16 {
+                c.fill([225, y, self.width - 252, 32], c.active, 4.);
+                c.fill([225, y + 6, 3, 20], c.accent, 1.);
+            }
+        }
         let mut x = 235;
         for (i, (name, weight)) in g.headers.iter().enumerate() {
             let width = (self.width - 266) * weight / 100;
@@ -107,11 +133,17 @@ impl App {
             );
         }
     }
-    pub fn grid_click(&mut self, y: i32) {
+    pub fn grid_click(&mut self, y: i32, right: bool) {
         if y < 124 {
             return;
         }
         let i = self.scroll + ((y - 124) / 32) as usize;
+        self.focus_row = (i < self.grid.rows.len()).then_some(i);
+        if right {
+            self.grid_menu(i)
+        }
+    }
+    pub fn grid_menu(&mut self, i: usize) {
         let Some(row) = self.grid.rows.get(i) else {
             return;
         };

@@ -61,9 +61,30 @@ fn render_locales_and_themes() -> Result<()> {
                     Page::Users => {
                         app.grid = pages::users(&source.read(&Demand::Users, &|| false)?)?
                     }
-                    Page::Services => app.grid = pages::service_grid()?,
+                    Page::Services => {
+                        app.grid = pages::service_grid()?;
+                        let mut next = pages::Grid {
+                            rows: app.grid.rows.iter().rev().cloned().collect(),
+                            ..Default::default()
+                        };
+                        assert!(!next.rows.is_empty());
+                        assert_eq!(
+                            app.grid.reselect(&next, index, Some(0)),
+                            Some(next.rows.len() - 1)
+                        );
+                        next.rows.pop();
+                        assert_eq!(app.grid.reselect(&next, index, Some(0)), None);
+                    }
                     Page::Startup => app.grid = pages::startup_grid()?,
                     Page::Settings => {
+                        app.move_selection(0x24);
+                        app.move_selection(0x28);
+                        assert_eq!(app.focus_row, Some(1));
+                        let before = app.confirm;
+                        app.setting(app.focus_row.unwrap());
+                        assert_ne!(before, app.confirm);
+                        app.move_selection(0x23);
+                        assert_eq!(app.focus_row, Some(5));
                         app.login = shanami_task_manager::windows::startup::at_login().ok()
                     }
                 }

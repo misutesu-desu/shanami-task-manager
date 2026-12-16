@@ -60,7 +60,7 @@ impl App {
             })
             .collect()
     }
-    fn slots(&self) -> Vec<Option<usize>> {
+    pub(super) fn slots(&self) -> Vec<Option<usize>> {
         let l = self.list();
         let mut out = Vec::with_capacity(l.visible.len() + 3);
         let mut last = None;
@@ -209,19 +209,22 @@ impl App {
         {
             self.list_mut().select(*i);
             if right {
-                let id = menu(
-                    self.hwnd,
-                    &[
-                        tr("Görevi sonlandır", "End task"),
-                        tr("Yeniden başlat", "Restart"),
-                        tr("Dosya konumunu aç", "Open file location"),
-                        tr("Özellikler", "Properties"),
-                    ],
-                    0,
-                );
-                self.action(id)
+                self.process_menu()
             }
         }
+    }
+    pub fn process_menu(&mut self) {
+        let id = menu(
+            self.hwnd,
+            &[
+                tr("Görevi sonlandır", "End task"),
+                tr("Yeniden başlat", "Restart"),
+                tr("Dosya konumunu aç", "Open file location"),
+                tr("Özellikler", "Properties"),
+            ],
+            0,
+        );
+        self.action(id)
     }
     pub fn action(&mut self, n: usize) {
         let Some(id) = self.list().selected else {
@@ -266,23 +269,6 @@ impl App {
                 }
                 _ => e.to_string(),
             }
-        }
-    }
-    pub fn step(&mut self, down: bool) {
-        let l = self.list();
-        let i = l.position().map_or(0, |i| {
-            if down {
-                (i + 1).min(l.visible.len() - 1)
-            } else {
-                i.saturating_sub(1)
-            }
-        });
-        self.list_mut().select(i);
-        if let Some(pos) = self.slots().iter().position(|n| *n == Some(i)) {
-            self.scroll = self
-                .scroll
-                .min(pos)
-                .max((pos + 1).saturating_sub(((self.height - 140) / 32).max(1) as usize));
         }
     }
 }
