@@ -15,6 +15,25 @@ pub struct Prefs {
     pub lists: [List; 2],
 }
 impl Prefs {
+    pub fn restore_bounds(&self, hwnd: HWND) -> Result<()> {
+        let [x, y, width, height] = self.bounds;
+        if x == CW_USEDEFAULT {
+            return Ok(());
+        }
+        // GetWindowPlacement and SetWindowPlacement share workspace coordinates.
+        let placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            showCmd: SW_HIDE.0 as u32,
+            rcNormalPosition: RECT {
+                left: x,
+                top: y,
+                right: x.saturating_add(width),
+                bottom: y.saturating_add(height),
+            },
+            ..Default::default()
+        };
+        unsafe { SetWindowPlacement(hwnd, &placement) }
+    }
     pub fn load(dpi: i32) -> Self {
         let text = file().and_then(fs::read_to_string).unwrap_or_default();
         Self::parse(&text, dpi)
@@ -117,6 +136,46 @@ impl App {
             }
         }
     }
+}
+#[test]
+fn restore_hidden_window_in_workspace() -> Result<()> {
+    unsafe {
+        let h = CreateWindowExW(
+            Default::default(),
+            w!("STATIC"),
+            None,
+            WS_OVERLAPPEDWINDOW,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            900,
+            560,
+            None,
+            None,
+            None,
+            None,
+        )?;
+        let mut wp = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        GetWindowPlacement(h, &mut wp)?;
+        let expected = wp.rcNormalPosition;
+        let mut prefs = Prefs::parse("", 96);
+        prefs.bounds = [
+            expected.left,
+            expected.top,
+            expected.right - expected.left,
+            expected.bottom - expected.top,
+        ];
+        SetWindowPos(h, None, 30, 40, 600, 420, SWP_NOACTIVATE | SWP_NOZORDER)?;
+        prefs.restore_bounds(h)?;
+        GetWindowPlacement(h, &mut wp)?;
+        let visible = IsWindowVisible(h).as_bool();
+        DestroyWindow(h)?;
+        assert_eq!(wp.rcNormalPosition, expected);
+        assert!(!visible);
+    }
+    Ok(())
 }
 #[test]
 fn preferences() {

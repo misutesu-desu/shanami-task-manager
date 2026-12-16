@@ -748,14 +748,14 @@ pub fn run() -> Result<()> {
         RegisterClassW(&wc);
         let dpi = GetDpiForSystem() as i32;
         let prefs = settings::Prefs::load(dpi);
-        let [x, y, width, height] = prefs.bounds;
+        let [_, _, width, height] = prefs.bounds;
         let h = CreateWindowExW(
             Default::default(),
             CLASS,
             TITLE,
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            x,
-            y,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
             width,
             height,
             None,
@@ -763,6 +763,7 @@ pub fn run() -> Result<()> {
             Some(instance),
             None,
         )?;
+        prefs.restore_bounds(h)?;
         let edit = CreateWindowExW(
             Default::default(),
             w!("EDIT"),
