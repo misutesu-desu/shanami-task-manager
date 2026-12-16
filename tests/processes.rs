@@ -52,6 +52,27 @@ fn search_covers_metadata_and_strict_boundaries() {
     }
 }
 #[test]
+fn turkish_names_paths_and_publishers_match_typed_case() {
+    let mut list = List::new(false);
+    let mut app = row(23, 1, 10.);
+    app.process.name = "İzleme.exe".into();
+    app.path = r"C:\Işık\İzleme.exe".into();
+    app.publisher = "Yazılım AŞ".into();
+    list.refresh(vec![app]);
+    for term in [
+        "izleme",
+        "İZLEME",
+        r"c:\ışık",
+        "YAZILIM",
+        "i\u{307}zleme yazılım",
+    ] {
+        list.query = Query::parse(term).unwrap();
+        list.rebuild();
+        assert_eq!(list.visible.len(), 1, "{term}");
+    }
+}
+
+#[test]
 fn sorting_keeps_process_identity_until_pid_is_reused() {
     for grouped in [true, false] {
         let mut list = List::new(grouped);

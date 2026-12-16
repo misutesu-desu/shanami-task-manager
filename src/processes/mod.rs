@@ -42,6 +42,18 @@ pub struct Query {
     cpu: Option<f64>,
     ram: Option<f64>,
 }
+fn search_key(text: &str) -> String {
+    // Unicode lowercase expands capital dotted I into two code points.
+    let mut key = text.to_lowercase();
+    if key.contains("i\u{307}") {
+        key = key.replace("i\u{307}", "i");
+    }
+    if key.contains('ı') {
+        key = key.replace('ı', "i");
+    }
+    key
+}
+
 impl Query {
     pub fn parse(input: &str) -> Result<Self, String> {
         let mut q = Self::default();
@@ -62,7 +74,7 @@ impl Query {
             {
                 return Err(token.to_string());
             } else {
-                q.text.push(word);
+                q.text.push(search_key(token));
             }
         }
         Ok(q)
@@ -91,10 +103,10 @@ impl Query {
             return true;
         }
         let fields = [
-            row.process.name.to_lowercase(),
+            search_key(&row.process.name),
             row.process.id.pid.to_string(),
-            row.publisher.to_lowercase(),
-            row.path.to_lowercase(),
+            search_key(&row.publisher),
+            search_key(&row.path),
         ];
         self.text
             .iter()
