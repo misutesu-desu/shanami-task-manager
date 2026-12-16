@@ -74,6 +74,7 @@ fn render_locales_and_themes() -> Result<()> {
                     }
                     Page::Services => {
                         app.grid = pages::service_grid()?;
+                        assert_eq!(app.grid.operations.len(), app.grid.rows.len());
                         let mut next = pages::Grid {
                             rows: app.grid.rows.iter().rev().cloned().collect(),
                             ..Default::default()

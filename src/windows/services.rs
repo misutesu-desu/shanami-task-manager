@@ -14,6 +14,7 @@ pub struct Service {
     pub display: String,
     pub pid: u32,
     pub state: u32,
+    pub operations: &'static [Operation],
 }
 pub fn services() -> io::Result<Vec<Service>> {
     unsafe {
@@ -46,6 +47,10 @@ pub fn services() -> io::Result<Vec<Service>> {
                     display: item.lpDisplayName.to_string().map_err(io::Error::other)?,
                     pid: item.ServiceStatusProcess.dwProcessId,
                     state: item.ServiceStatusProcess.dwCurrentState.0,
+                    operations: operations(
+                        item.ServiceStatusProcess.dwCurrentState,
+                        item.ServiceStatusProcess.dwControlsAccepted,
+                    ),
                 });
             }
             match result {
@@ -58,11 +63,40 @@ pub fn services() -> io::Result<Vec<Service>> {
         Ok(list)
     }
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Operation {
     Start,
     Stop,
     Restart,
+}
+fn operations(state: SERVICE_STATUS_CURRENT_STATE, controls: u32) -> &'static [Operation] {
+    match state {
+        SERVICE_STOPPED => &[Operation::Start],
+        SERVICE_RUNNING | SERVICE_PAUSED if controls & SERVICE_ACCEPT_STOP != 0 => {
+            &[Operation::Stop, Operation::Restart]
+        }
+        _ => &[],
+    }
+}
+
+#[test]
+fn transitions_respect_accepted_controls() {
+    assert_eq!(operations(SERVICE_STOPPED, 0), &[Operation::Start]);
+    for state in [SERVICE_RUNNING, SERVICE_PAUSED] {
+        assert!(operations(state, 0).is_empty());
+        assert_eq!(
+            operations(state, SERVICE_ACCEPT_STOP),
+            &[Operation::Stop, Operation::Restart]
+        );
+    }
+    for state in [
+        SERVICE_START_PENDING,
+        SERVICE_STOP_PENDING,
+        SERVICE_CONTINUE_PENDING,
+        SERVICE_PAUSE_PENDING,
+    ] {
+        assert!(operations(state, SERVICE_ACCEPT_STOP).is_empty());
+    }
 }
 pub fn change(name: &str, op: Operation) -> io::Result<()> {
     unsafe {

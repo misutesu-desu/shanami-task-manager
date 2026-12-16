@@ -6,6 +6,7 @@ pub struct Grid {
     pub rows: Vec<Vec<String>>,
     pub note: String,
     pub startup: Vec<startup::Entry>,
+    pub operations: Vec<&'static [Operation]>,
 }
 impl Grid {
     pub fn reselect(&self, next: &Self, page: usize, index: Option<usize>) -> Option<usize> {
@@ -85,6 +86,7 @@ pub fn service_grid() -> io::Result<Grid> {
         ..Grid::default()
     };
     for s in services()? {
+        grid.operations.push(s.operations);
         let status = match s.state {
             1 => tr("Durduruldu", "Stopped"),
             2 => tr("Başlatılıyor", "Starting"),
@@ -175,19 +177,28 @@ impl App {
             }
         } else if self.page == 6 {
             let name = row[0].clone();
-            let op = match table::menu(
-                self.hwnd,
-                &[
-                    tr("Başlat", "Start"),
-                    tr("Durdur", "Stop"),
-                    tr("Yeniden başlat", "Restart"),
-                ],
-                0,
-            ) {
-                1 => Operation::Start,
-                2 => Operation::Stop,
-                3 => Operation::Restart,
-                _ => return,
+            let Some(&options) = self.grid.operations.get(i) else {
+                return;
+            };
+            if options.is_empty() {
+                self.error = tr(
+                    "Bu hizmetin mevcut durumunda kullanılabilir eylem yok.",
+                    "No actions available in the current service state.",
+                )
+                .into();
+                return;
+            }
+            let labels: Vec<_> = options
+                .iter()
+                .map(|op| match op {
+                    Operation::Start => tr("Başlat", "Start"),
+                    Operation::Stop => tr("Durdur", "Stop"),
+                    Operation::Restart => tr("Yeniden başlat", "Restart"),
+                })
+                .collect();
+            let id = table::menu(self.hwnd, &labels, 0);
+            let Some(&op) = id.checked_sub(1).and_then(|index| options.get(index)) else {
+                return;
             };
             self.background(move || change(&name, op).map(|_| String::new()));
         }
