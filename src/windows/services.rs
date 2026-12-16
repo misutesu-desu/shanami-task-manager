@@ -98,15 +98,48 @@ fn transitions_respect_accepted_controls() {
         assert!(operations(state, SERVICE_ACCEPT_STOP).is_empty());
     }
 }
+fn reached(status: &SERVICE_STATUS, target: SERVICE_STATUS_CURRENT_STATE) -> io::Result<bool> {
+    if status.dwCurrentState == target {
+        return Ok(true);
+    }
+    if target == SERVICE_RUNNING && status.dwCurrentState == SERVICE_STOPPED {
+        let code = status.dwWin32ExitCode;
+        return Err(if code == 0 {
+            io::ErrorKind::UnexpectedEof.into()
+        } else {
+            io::Error::from_raw_os_error(code as i32)
+        });
+    }
+    Ok(false)
+}
+
+fn wait_for(service: SC_HANDLE, target: SERVICE_STATUS_CURRENT_STATE) -> io::Result<()> {
+    let start = Instant::now();
+    let mut status = SERVICE_STATUS::default();
+    loop {
+        unsafe {
+            QueryServiceStatus(service, &mut status).map_err(io::Error::other)?;
+        }
+        if reached(&status, target)? {
+            return Ok(());
+        }
+        if start.elapsed().as_secs() >= 30 {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(150));
+    }
+}
+
 pub fn change(name: &str, op: Operation) -> io::Result<()> {
     unsafe {
         let manager =
             Handle(OpenSCManagerW(None, None, SC_MANAGER_CONNECT).map_err(io::Error::other)?);
-        let access = match op {
-            Operation::Start => SERVICE_START,
-            Operation::Stop => SERVICE_STOP,
-            Operation::Restart => SERVICE_START | SERVICE_STOP | SERVICE_QUERY_STATUS,
-        };
+        let access = SERVICE_QUERY_STATUS
+            | match op {
+                Operation::Start => SERVICE_START,
+                Operation::Stop => SERVICE_STOP,
+                Operation::Restart => SERVICE_START | SERVICE_STOP,
+            };
         let service = Handle(
             OpenServiceW(manager.0, PCWSTR(wide(name).as_ptr()), access)
                 .map_err(|_| io::Error::last_os_error())?,
@@ -115,24 +148,57 @@ pub fn change(name: &str, op: Operation) -> io::Result<()> {
             let mut status = SERVICE_STATUS::default();
             ControlService(service.0, SERVICE_CONTROL_STOP, &mut status)
                 .map_err(io::Error::other)?;
+            wait_for(service.0, SERVICE_STOPPED)?;
             if op == Operation::Stop {
                 return Ok(());
             }
-            let start = Instant::now();
-            while status.dwCurrentState != SERVICE_STOPPED {
-                if start.elapsed().as_secs() > 30 {
-                    return Err(io::ErrorKind::TimedOut.into());
-                }
-                std::thread::sleep(std::time::Duration::from_millis(150));
-                QueryServiceStatus(service.0, &mut status).map_err(io::Error::other)?;
-            }
         }
-        StartServiceW(service.0, None).map_err(io::Error::other)
+        StartServiceW(service.0, None).map_err(io::Error::other)?;
+        wait_for(service.0, SERVICE_RUNNING)
     }
+}
+#[test]
+fn pending_requests_are_not_completed_transitions() {
+    let mut status = SERVICE_STATUS::default();
+    for (pending, target) in [
+        (SERVICE_START_PENDING, SERVICE_RUNNING),
+        (SERVICE_STOP_PENDING, SERVICE_STOPPED),
+    ] {
+        status.dwCurrentState = pending;
+        assert!(!reached(&status, target).unwrap());
+        status.dwCurrentState = target;
+        assert!(reached(&status, target).unwrap());
+    }
+    status.dwCurrentState = SERVICE_STOPPED;
+    assert!(reached(&status, SERVICE_RUNNING).is_err());
+    status.dwWin32ExitCode = 1067;
+    assert_eq!(
+        reached(&status, SERVICE_RUNNING)
+            .unwrap_err()
+            .raw_os_error(),
+        Some(1067)
+    );
 }
 #[test]
 fn enumerate() {
     let items = services().unwrap();
     assert!(!items.is_empty());
     assert!(items.iter().all(|s| !s.name.is_empty()));
+    unsafe {
+        let manager = Handle(OpenSCManagerW(None, None, SC_MANAGER_CONNECT).unwrap());
+        let service = items
+            .iter()
+            .filter(|s| s.state == SERVICE_RUNNING.0)
+            .find_map(|s| {
+                OpenServiceW(
+                    manager.0,
+                    PCWSTR(wide(&s.name).as_ptr()),
+                    SERVICE_QUERY_STATUS,
+                )
+                .ok()
+                .map(Handle)
+            })
+            .unwrap();
+        wait_for(service.0, SERVICE_RUNNING).unwrap();
+    }
 }
