@@ -16,6 +16,7 @@ use windows::{
 };
 mod canvas;
 mod graphs;
+mod pages;
 #[path = "../settings/mod.rs"]
 mod settings;
 mod table;
@@ -78,6 +79,7 @@ fn dark_mode(hwnd: HWND) -> bool {
 enum Frame {
     Rows(Vec<Row>),
     Graph(Sample),
+    Grid(pages::Grid),
 }
 struct App {
     hwnd: HWND,
@@ -91,6 +93,8 @@ struct App {
     lists: [List; 2],
     scroll: usize,
     graph: VecDeque<Sample>,
+    grid: pages::Grid,
+    pending: Option<std::sync::mpsc::Receiver<io::Result<String>>>,
     worker: Sampler<io::Result<Frame>>,
     error: String,
     interval: u32,
@@ -153,7 +157,7 @@ impl App {
         }
     }
     fn navigate(&mut self, p: usize) {
-        if !matches!(p, 0 | 1 | 5 | 7) {
+        if !matches!(p, 0 | 1 | 4 | 5 | 6 | 7) {
             return;
         }
         self.animation = Some((Instant::now(), self.nav_y(self.page)));
@@ -161,6 +165,7 @@ impl App {
         self.scroll = 0;
         self.error.clear();
         self.graph.clear();
+        self.grid = pages::Grid::default();
         self.layout();
         if self.processes() {
             self.search()
@@ -195,6 +200,7 @@ impl App {
     }
     fn receive(&mut self) {
         match self.worker.take() {
+            Some(Ok(Frame::Grid(g))) => self.grid = g,
             Some(Ok(Frame::Rows(r))) => self.list_mut().refresh(r),
             Some(Ok(Frame::Graph(s))) => {
                 while self
@@ -242,7 +248,7 @@ impl App {
         });
         c.fill([10, pos + offset, 181, 39], c.active, 7.);
         c.fill([10, pos + offset + 9, 4, 21], c.accent, 2.);
-        for i in [0, 1, 5, 7] {
+        for i in [0, 1, 4, 5, 6, 7] {
             let y = self.nav_y(i);
             let color = if self.page == i { c.accent } else { c.ink };
             c.label(
@@ -272,6 +278,8 @@ impl App {
                 c.sub,
             );
             graphs::draw(c, self)
+        } else if self.page != 7 {
+            self.paint_grid(c)
         } else if self.page == 7 {
             for (i, s) in [
                 format!(
@@ -428,6 +436,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                 }
                 READY => a.receive(),
+                n if n == WM_APP + 3 => a.complete(),
                 WM_COMMAND if l.0 == a.edit.0 as isize && w.0 >> 16 == EN_CHANGE as usize => {
                     a.search()
                 }
@@ -447,6 +456,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         }
                     } else if a.processes() {
                         a.click(x, y, m == WM_RBUTTONDOWN)
+                    } else if m == WM_RBUTTONDOWN {
+                        a.grid_click(y)
                     } else if a.page == 7 && y >= 86 {
                         match (y - 86) / 60 {
                             0 => a.interval = a.interval % 1000 + 100,
@@ -567,7 +578,11 @@ pub fn run() -> Result<()> {
                         ));
                     }
                     counters = None;
-                    source.read(d, cancel).map(Frame::Rows)
+                    match d {
+                        Demand::Users => pages::users(&source.read(d, cancel)?).map(Frame::Grid),
+                        Demand::Services => pages::service_grid().map(Frame::Grid),
+                        _ => source.read(d, cancel).map(Frame::Rows),
+                    }
                 }
             },
             move || {
@@ -587,6 +602,8 @@ pub fn run() -> Result<()> {
             lists: prefs.lists,
             scroll: 0,
             graph: VecDeque::new(),
+            grid: pages::Grid::default(),
+            pending: None,
             worker,
             error: String::new(),
             interval: prefs.interval,

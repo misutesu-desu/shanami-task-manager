@@ -1,0 +1,165 @@
+use super::*;
+use shanami_task_manager::windows::{services::*, sessions::*};
+#[derive(Default)]
+pub struct Grid {
+    pub headers: Vec<(&'static str, i32)>,
+    pub rows: Vec<Vec<String>>,
+    pub note: String,
+}
+pub fn users(rows: &[Row]) -> io::Result<Grid> {
+    let mut grid = Grid {
+        headers: vec![
+            (tr("Kullanıcı", "User"), 28),
+            (tr("Oturum", "Session"), 12),
+            (tr("Durum", "State"), 18),
+            (tr("İşlemler", "Processes"), 14),
+            ("CPU", 12),
+            (tr("Bellek", "Memory"), 16),
+        ],
+        ..Grid::default()
+    };
+    for s in sessions(rows)? {
+        grid.rows.push(vec![
+            s.name,
+            s.id.to_string(),
+            if s.active {
+                tr("Etkin", "Active")
+            } else {
+                tr("Etkin değil", "Inactive")
+            }
+            .into(),
+            s.count.to_string(),
+            table::value(s.cpu, "%"),
+            table::value(s.bytes.map(|v| v as f64 / 1e6), "MB"),
+        ]);
+    }
+    Ok(grid)
+}
+pub fn service_grid() -> io::Result<Grid> {
+    let mut grid = Grid {
+        headers: vec![
+            (tr("Ad", "Name"), 26),
+            (tr("Açıklama", "Description"), 44),
+            ("PID", 11),
+            (tr("Durum", "Status"), 19),
+        ],
+        note: tr(
+            "Hizmet eylemleri için sağ tıklayın",
+            "Right-click a service for actions",
+        )
+        .into(),
+        ..Grid::default()
+    };
+    for s in services()? {
+        let status = match s.state {
+            1 => tr("Durduruldu", "Stopped"),
+            2 => tr("Başlatılıyor", "Starting"),
+            3 => tr("Durduruluyor", "Stopping"),
+            4 => tr("Çalışıyor", "Running"),
+            5 => tr("Sürdürülüyor", "Resuming"),
+            6 => tr("Duraklatılıyor", "Pausing"),
+            7 => tr("Duraklatıldı", "Paused"),
+            _ => "—",
+        };
+        grid.rows.push(vec![
+            s.name,
+            s.display,
+            if s.pid == 0 {
+                "—".into()
+            } else {
+                s.pid.to_string()
+            },
+            status.into(),
+        ]);
+    }
+    Ok(grid)
+}
+impl App {
+    pub fn paint_grid(&self, c: &Canvas) {
+        let g = &self.grid;
+        c.label([226, 53, self.width - 255, 25], &g.note, 1, c.sub);
+        c.fill([220, 84, self.width - 240, self.height - 100], c.card, 9.);
+        let mut x = 235;
+        for (i, (name, weight)) in g.headers.iter().enumerate() {
+            let width = (self.width - 266) * weight / 100;
+            c.label([x, 84, width - 10, 40], name, 2, c.sub);
+            for (j, row) in g.rows.iter().skip(self.scroll).enumerate() {
+                let y = 124 + j as i32 * 32;
+                if y + 32 > self.height - 16 {
+                    break;
+                }
+                c.label([x, y, width - 10, 32], &row[i], 1, c.ink);
+            }
+            x += width;
+        }
+        c.fill([221, 123, self.width - 242, 1], c.line, 0.);
+        if g.rows.is_empty() && self.error.is_empty() {
+            c.label(
+                [236, 142, self.width - 280, 40],
+                if g.headers.is_empty() {
+                    tr("Okunuyor…", "Loading…")
+                } else {
+                    tr("Kayıt bulunamadı", "No records found")
+                },
+                0,
+                c.sub,
+            );
+        }
+    }
+    pub fn grid_click(&mut self, y: i32) {
+        if y < 124 {
+            return;
+        }
+        let i = self.scroll + ((y - 124) / 32) as usize;
+        let Some(row) = self.grid.rows.get(i) else {
+            return;
+        };
+        if self.page == 6 {
+            let name = row[0].clone();
+            let op = match table::menu(
+                self.hwnd,
+                &[
+                    tr("Başlat", "Start"),
+                    tr("Durdur", "Stop"),
+                    tr("Yeniden başlat", "Restart"),
+                ],
+                0,
+            ) {
+                1 => Operation::Start,
+                2 => Operation::Stop,
+                3 => Operation::Restart,
+                _ => return,
+            };
+            self.background(move || change(&name, op).map(|_| String::new()));
+        }
+    }
+    pub fn background(&mut self, job: impl FnOnce() -> io::Result<String> + Send + 'static) {
+        if self.pending.is_some() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pending = Some(rx);
+        let raw = self.hwnd.0 as usize;
+        self.error = tr("İşlem sürüyor…", "Working…").into();
+        std::thread::spawn(move || {
+            let _ = tx.send(job());
+            unsafe {
+                let _ = PostMessageW(Some(HWND(raw as *mut _)), WM_APP + 3, WPARAM(0), LPARAM(0));
+            }
+        });
+    }
+    pub fn complete(&mut self) {
+        if let Some(rx) = self.pending.take()
+            && let Ok(result) = rx.try_recv()
+        {
+            self.error = result.unwrap_or_else(|e| {
+                if e.kind() == io::ErrorKind::PermissionDenied {
+                    tr("Erişim reddedildi", "Access denied").into()
+                } else {
+                    e.to_string()
+                }
+            });
+            self.request();
+        }
+    }
+}

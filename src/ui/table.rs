@@ -41,7 +41,7 @@ pub fn menu(hwnd: HWND, items: &[&str], checks: u8) -> usize {
         id.0 as usize
     }
 }
-fn value(v: Option<f64>, unit: &str) -> String {
+pub fn value(v: Option<f64>, unit: &str) -> String {
     v.map_or_else(|| "—".into(), |n| format!("{n:.1} {unit}"))
 }
 impl App {
@@ -75,9 +75,12 @@ impl App {
         out
     }
     pub fn limit(&self) -> usize {
-        self.slots()
-            .len()
-            .saturating_sub(((self.height - 148) / 32).max(1) as usize)
+        (if self.processes() {
+            self.slots().len()
+        } else {
+            self.grid.rows.len()
+        })
+        .saturating_sub(((self.height - 148) / 32).max(1) as usize)
     }
     pub fn paint_list(&self, c: &Canvas) {
         let l = self.list();
