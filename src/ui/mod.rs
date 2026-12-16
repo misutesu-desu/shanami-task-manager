@@ -114,6 +114,8 @@ struct App {
     page: usize,
     lists: [List; 2],
     scroll: usize,
+    drag_offset: Option<i32>,
+    wheel: i32,
     graph: VecDeque<Sample>,
     grid: pages::Grid,
     focus_row: Option<usize>,
@@ -232,6 +234,8 @@ impl App {
             .start(self.hwnd, start)
             .then(|| (start, self.nav_y(self.page)));
         self.page = p;
+        self.stop_scroll();
+        self.wheel = 0;
         self.scroll = 0;
         self.error.clear();
         self.filter_error = None;
@@ -262,6 +266,8 @@ impl App {
     }
     fn apply_filter(&mut self, input: &str) {
         self.filter_error = None;
+        self.stop_scroll();
+        self.wheel = 0;
         self.scroll = 0;
         self.painted.clear();
         match Query::parse(input) {
@@ -567,6 +573,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     redraw(a.edit);
                 }
                 WM_CLOSE => {
+                    a.stop_scroll();
                     if let Err(e) = a.save() {
                         a.error = e.to_string()
                     }
@@ -592,6 +599,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         a.request()
                     }
                     if paused {
+                        a.stop_scroll();
                         a.animation = None;
                         a.clock.cancel();
                         a.canvas = None;
@@ -607,13 +615,40 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     a.search()
                 }
                 WM_MOUSEWHEEL => {
-                    let delta = -((w.0 >> 16) as i16 as isize) / 40;
+                    a.wheel -= (w.0 >> 16) as i16 as i32;
+                    let delta = (a.wheel / 40) as isize;
+                    a.wheel %= 40;
+                    if delta == 0 {
+                        return true;
+                    }
                     a.scroll = a.scroll.saturating_add_signed(delta).min(a.limit())
+                }
+                WM_MOUSEMOVE => {
+                    let Some(offset) = a.drag_offset else {
+                        return false;
+                    };
+                    let y = ((l.0 >> 16) as i16 as f32 / a.scale) as i32;
+                    a.drag_scroll(y, offset);
+                }
+                WM_CAPTURECHANGED => {
+                    a.drag_offset = None;
+                    return false;
+                }
+                WM_LBUTTONUP | WM_CANCELMODE if a.drag_offset.is_some() => {
+                    a.stop_scroll();
+                    return false;
                 }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
                     let _ = SetFocus(Some(h));
                     let x = (l.0 as i16 as f32 / a.scale) as i32;
                     let y = ((l.0 >> 16) as i16 as f32 / a.scale) as i32;
+                    if m == WM_LBUTTONDOWN
+                        && (a.width - 32..a.width - 16).contains(&x)
+                        && a.start_scroll(y)
+                    {
+                        redraw(h);
+                        return true;
+                    }
                     if x < 201 {
                         if let Some(i) =
                             (0..8).find(|i| (a.nav_y(*i)..a.nav_y(*i) + 39).contains(&y))
@@ -849,6 +884,8 @@ impl App {
                 page: prefs.page,
                 lists: prefs.lists,
                 scroll: 0,
+                drag_offset: None,
+                wheel: 0,
                 graph: VecDeque::new(),
                 grid: pages::Grid::default(),
                 focus_row: None,

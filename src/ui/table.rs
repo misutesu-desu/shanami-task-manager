@@ -44,6 +44,43 @@ pub fn menu(hwnd: HWND, items: &[&str], checks: u8) -> usize {
 pub fn value(v: Option<f64>, unit: &str) -> String {
     v.map_or_else(|| "—".into(), |n| format!("{n:.1} {unit}"))
 }
+struct ScrollBar {
+    height: i32,
+    top: i32,
+    size: i32,
+}
+impl ScrollBar {
+    fn new(visible: usize, rows: usize, scroll: usize) -> Option<Self> {
+        if visible == 0 || rows <= visible {
+            return None;
+        }
+        let max = rows - visible;
+        let height = visible as i32 * 32 - 8;
+        let size = ((height as usize * visible / rows) as i32)
+            .max(25)
+            .min(height - 1);
+        let top = 128 + ((height - size) as usize * scroll.min(max) / max) as i32;
+        Some(Self { height, top, size })
+    }
+    fn position(&self, top: i32, max: usize) -> usize {
+        let travel = self.height - self.size;
+        let pixels = (top - 128).clamp(0, travel) as usize;
+        (pixels * max + travel as usize / 2) / travel as usize
+    }
+}
+#[test]
+fn scroll_track_bounds() {
+    assert!(ScrollBar::new(0, 100, 0).is_none());
+    assert!(ScrollBar::new(10, 10, 0).is_none());
+    for visible in [1, 5, 24] {
+        let bar = ScrollBar::new(visible, 10000, 10000).unwrap();
+        let max = 10000 - visible;
+        assert_eq!(bar.top + bar.size, 128 + bar.height);
+        assert_eq!(bar.position(bar.top, max), max);
+        assert_eq!(bar.position(-500, max), 0);
+        assert_eq!(bar.position(5000, max), max);
+    }
+}
 impl App {
     fn columns(&self) -> Vec<(usize, i32, i32)> {
         let weight = [32, 11, 12, 16, 21, 30];
@@ -194,20 +231,43 @@ impl App {
         self.paint_scroll(c, slots.len());
     }
     pub(super) fn paint_scroll(&self, c: &Canvas, rows: usize) {
-        let max = rows.saturating_sub(self.visible_rows());
-        if max > 0 && self.visible_rows() > 0 {
-            let h = self.visible_rows() as i32 * 32 - 8;
-            let size = (h * h / (rows as i32 * 32)).max(25);
-            c.fill(
-                [
-                    self.width - 26,
-                    128 + ((h - size) as usize * self.scroll.min(max) / max) as i32,
-                    4,
-                    size,
-                ],
-                c.sub,
-                2.,
-            );
+        if let Some(bar) = ScrollBar::new(self.visible_rows(), rows, self.scroll) {
+            c.fill([self.width - 26, bar.top, 4, bar.size], c.sub, 2.);
+        }
+    }
+    pub(super) fn start_scroll(&mut self, y: i32) -> bool {
+        let visible = self.visible_rows();
+        let max = self.limit();
+        let Some(bar) = ScrollBar::new(visible, visible + max, self.scroll) else {
+            return false;
+        };
+        if !(128..128 + bar.height).contains(&y) {
+            return false;
+        }
+        if y < bar.top {
+            self.scroll = self.scroll.saturating_sub(visible);
+        } else if y >= bar.top + bar.size {
+            self.scroll = (self.scroll + visible).min(max);
+        } else {
+            unsafe {
+                let _ = SetCapture(self.hwnd);
+            }
+            self.drag_offset = Some(y - bar.top);
+        }
+        true
+    }
+    pub(super) fn drag_scroll(&mut self, y: i32, offset: i32) {
+        let visible = self.visible_rows();
+        let max = self.limit();
+        if let Some(bar) = ScrollBar::new(visible, visible + max, self.scroll) {
+            self.scroll = bar.position(y - offset, max);
+        }
+    }
+    pub(super) fn stop_scroll(&mut self) {
+        unsafe {
+            if self.drag_offset.take().is_some() && GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
         }
     }
     pub fn click(&mut self, x: i32, y: i32, right: bool) {
