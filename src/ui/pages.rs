@@ -1,10 +1,11 @@
 use super::*;
-use shanami_task_manager::windows::{services::*, sessions::*};
+use shanami_task_manager::windows::{services::*, sessions::*, startup};
 #[derive(Default)]
 pub struct Grid {
     pub headers: Vec<(&'static str, i32)>,
     pub rows: Vec<Vec<String>>,
     pub note: String,
+    pub startup: Vec<startup::Entry>,
 }
 pub fn users(rows: &[Row]) -> io::Result<Grid> {
     let mut grid = Grid {
@@ -114,7 +115,19 @@ impl App {
         let Some(row) = self.grid.rows.get(i) else {
             return;
         };
-        if self.page == 6 {
+        if self.page == 3
+            && let Some(item) = self.grid.startup.get(i).cloned()
+            && let Some(enabled) = item.enabled
+        {
+            let label = if enabled {
+                tr("Devre dışı bırak", "Disable")
+            } else {
+                tr("Etkinleştir", "Enable")
+            };
+            if table::menu(self.hwnd, &[label], 0) == 1 {
+                self.background(move || item.toggle().map(|_| String::new()));
+            }
+        } else if self.page == 6 {
             let name = row[0].clone();
             let op = match table::menu(
                 self.hwnd,
@@ -214,4 +227,41 @@ pub fn history(cancel: &dyn Fn() -> bool) -> io::Result<Grid> {
             .push(vec![name.into(), time, number(row.cpu), number(row.total)]);
     }
     Ok(grid)
+}
+
+pub fn startup_grid() -> io::Result<Grid> {
+    let mut g = Grid {
+        headers: vec![
+            (tr("Uygulama", "App"), 32),
+            (tr("Durum", "Status"), 20),
+            (tr("Kapsam", "Scope"), 16),
+            (tr("Komut", "Command"), 32),
+        ],
+        note: tr(
+            "Durumu değiştirmek için sağ tıklayın",
+            "Right-click to change status",
+        )
+        .into(),
+        startup: startup::entries()?,
+        ..Grid::default()
+    };
+    for e in &g.startup {
+        let status = match e.enabled {
+            Some(true) => tr("Etkin", "Enabled"),
+            Some(false) => tr("Devre dışı", "Disabled"),
+            None => tr("Bilinmiyor", "Unknown"),
+        };
+        g.rows.push(vec![
+            e.name.clone(),
+            status.into(),
+            if e.user {
+                tr("Kullanıcı", "User")
+            } else {
+                tr("Sistem", "System")
+            }
+            .into(),
+            e.command.clone(),
+        ]);
+    }
+    Ok(g)
 }

@@ -100,6 +100,7 @@ struct App {
     interval: u32,
     confirm: bool,
     top: bool,
+    login: Option<bool>,
     animation: Option<(Instant, i32)>,
     paused: bool,
 }
@@ -157,8 +158,8 @@ impl App {
         }
     }
     fn navigate(&mut self, p: usize) {
-        if !matches!(p, 0 | 1 | 2 | 4 | 5 | 6 | 7) {
-            return;
+        if p == 7 {
+            self.login = shanami_task_manager::windows::startup::at_login().ok();
         }
         self.animation = Some((Instant::now(), self.nav_y(self.page)));
         self.page = p;
@@ -248,7 +249,7 @@ impl App {
         });
         c.fill([10, pos + offset, 181, 39], c.active, 7.);
         c.fill([10, pos + offset + 9, 4, 21], c.accent, 2.);
-        for i in [0, 1, 2, 4, 5, 6, 7] {
+        for i in 0..8 {
             let y = self.nav_y(i);
             let color = if self.page == i { c.accent } else { c.ink };
             c.label(
@@ -303,6 +304,15 @@ impl App {
                         tr("Açık", "On")
                     } else {
                         tr("Kapalı", "Off")
+                    }
+                ),
+                format!(
+                    "{}     {}",
+                    tr("Oturum açıldığında çalıştır", "Start at sign-in"),
+                    match self.login {
+                        Some(true) => tr("Açık", "On"),
+                        Some(false) => tr("Kapalı", "Off"),
+                        None => "—",
                     }
                 ),
                 tr("Tamamen çık", "Exit Shanami").into(),
@@ -463,7 +473,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                             0 => a.interval = a.interval % 1000 + 100,
                             1 => a.confirm = !a.confirm,
                             2 => a.set_top(!a.top),
-                            3 => PostQuitMessage(0),
+                            3 => {
+                                if let Some(enabled) = a.login {
+                                    match shanami_task_manager::windows::startup::login(!enabled) {
+                                        Ok(()) => a.login = Some(!enabled),
+                                        Err(e) => a.error = e.to_string(),
+                                    }
+                                }
+                            }
+                            4 => PostQuitMessage(0),
                             _ => (),
                         }
                     }
@@ -579,6 +597,7 @@ pub fn run() -> Result<()> {
                     }
                     counters = None;
                     match d {
+                        Demand::Startup => pages::startup_grid().map(Frame::Grid),
                         Demand::History => pages::history(cancel).map(Frame::Grid),
                         Demand::Users => pages::users(&source.read(d, cancel)?).map(Frame::Grid),
                         Demand::Services => pages::service_grid().map(Frame::Grid),
@@ -610,6 +629,11 @@ pub fn run() -> Result<()> {
             interval: prefs.interval,
             confirm: prefs.confirm,
             top: prefs.top,
+            login: if prefs.page == 7 {
+                shanami_task_manager::windows::startup::at_login().ok()
+            } else {
+                None
+            },
             animation: None,
             paused: false,
         };
