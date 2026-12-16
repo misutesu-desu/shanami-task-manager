@@ -39,6 +39,20 @@ pub fn users(rows: &[Row]) -> io::Result<Grid> {
         ..Grid::default()
     };
     for s in sessions(rows)? {
+        if s.partial_cpu || s.partial_memory {
+            grid.note = tr(
+                "* Yalnızca verisi alınabilen işlemlerin toplamı",
+                "* Total for processes with available data only",
+            )
+            .into();
+        }
+        let display = |value, unit, partial: bool| {
+            let mut text = table::value(value, unit);
+            if partial {
+                text.push('*');
+            }
+            text
+        };
         grid.rows.push(vec![
             s.name,
             s.id.to_string(),
@@ -49,8 +63,8 @@ pub fn users(rows: &[Row]) -> io::Result<Grid> {
             }
             .into(),
             s.count.to_string(),
-            table::value(s.cpu, "%"),
-            table::value(s.bytes.map(|v| v as f64 / 1e6), "MB"),
+            display(s.cpu, "%", s.partial_cpu),
+            display(s.bytes.map(|v| v as f64 / 1e6), "MB", s.partial_memory),
         ]);
     }
     Ok(grid)
