@@ -120,6 +120,7 @@ struct App {
     pending: Option<pages::Pending>,
     worker: Sampler<io::Result<Frame>>,
     error: String,
+    filter_error: Option<String>,
     interval: u32,
     confirm: bool,
     top: bool,
@@ -146,7 +147,7 @@ impl App {
     }
     fn request(&self) {
         let l = self.list();
-        let d = if self.paused {
+        let d = if self.paused || self.filter_error.is_some() {
             None
         } else {
             Demand::for_page(
@@ -194,6 +195,7 @@ impl App {
         self.page = p;
         self.scroll = 0;
         self.error.clear();
+        self.filter_error = None;
         self.graph.clear();
         self.grid = pages::Grid::default();
         self.focus_row = None;
@@ -217,19 +219,25 @@ impl App {
     fn search(&mut self) {
         let mut buf = [0u16; 32768];
         let n = unsafe { GetWindowTextW(self.edit, &mut buf) };
-        match Query::parse(&String::from_utf16_lossy(&buf[..n as usize])) {
+        self.apply_filter(&String::from_utf16_lossy(&buf[..n as usize]));
+    }
+    fn apply_filter(&mut self, input: &str) {
+        self.filter_error = None;
+        self.scroll = 0;
+        self.painted.clear();
+        match Query::parse(input) {
             Ok(q) => {
                 self.error.clear();
                 self.list_mut().query = q;
                 self.list_mut().rebuild();
-                self.scroll = 0;
-                self.request()
             }
             Err(v) => {
-                self.error = format!("{} {v}", tr("Geçersiz filtre", "Invalid filter"));
-                self.request();
+                self.filter_error =
+                    Some(format!("{} {v}", tr("Geçersiz filtre", "Invalid filter")));
+                self.list_mut().refresh(Vec::new());
             }
         }
+        self.request();
     }
     fn receive(&mut self) {
         match self.worker.take() {
@@ -386,11 +394,12 @@ impl App {
                 c.label([241, y, self.width - 300, 54], s, 2, c.ink);
             }
         }
-        if !self.error.is_empty() {
+        let message = self.filter_error.as_deref().unwrap_or(&self.error);
+        if !message.is_empty() {
             c.fill([220, self.height - 40, self.width - 240, 36], c.active, 6.);
             c.label(
                 [230, self.height - 40, self.width - 260, 36],
-                &self.error,
+                message,
                 2,
                 c.accent,
             );
@@ -824,6 +833,7 @@ impl App {
                 pending: None,
                 worker,
                 error: String::new(),
+                filter_error: None,
                 interval: prefs.interval,
                 confirm: prefs.confirm,
                 top: prefs.top,

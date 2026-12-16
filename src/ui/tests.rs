@@ -123,6 +123,17 @@ fn render_locales_and_themes() -> Result<()> {
                     app.list_mut().rows[index].process.id.created_100ns += 1;
                     app.click(240, y, false);
                     assert_eq!(app.list().selected, None);
+                    app.list_mut().select(0);
+                    assert!(app.list().selected.is_some());
+                    app.apply_filter("ram>oops");
+                    assert!(app.filter_error.is_some());
+                    assert!(app.list().visible.is_empty());
+                    assert!(app.painted.is_empty());
+                    assert!(app.list().selected.is_none());
+                    app.paused = true;
+                    app.apply_filter("");
+                    assert!(app.filter_error.is_none());
+                    app.paused = false;
                 } else if page == Page::Services {
                     app.grid.rows.reverse();
                     app.grid_click(124, false);

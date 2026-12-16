@@ -75,7 +75,11 @@ impl App {
         out
     }
     pub(super) fn visible_rows(&self) -> usize {
-        let bottom = if self.error.is_empty() { 16 } else { 44 };
+        let bottom = if self.error.is_empty() && self.filter_error.is_none() {
+            16
+        } else {
+            44
+        };
         ((self.height - bottom - 124) / 32).max(0) as usize
     }
     pub(super) fn row_at(&self, y: i32) -> Option<usize> {

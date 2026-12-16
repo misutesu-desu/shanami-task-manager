@@ -41,6 +41,8 @@ fn search_covers_metadata_and_strict_boundaries() {
         "ram>mb",
         "ram>5gb",
         "cpu>=10",
+        "cpu:10",
+        "ram:500mb",
         "cpu>NaN",
         "cpu>-2",
         "cpu>1.1.2",

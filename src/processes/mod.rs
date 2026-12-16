@@ -56,7 +56,10 @@ impl Query {
                     return Err(token.to_string());
                 }
                 q.ram = Some(bytes.max(q.ram.unwrap_or(0.)));
-            } else if word.contains(['>', '<', '=']) || word == "cpu:" || word == "ram:" {
+            } else if word.contains(['>', '<', '='])
+                || word.starts_with("cpu:")
+                || word.starts_with("ram:")
+            {
                 return Err(token.to_string());
             } else {
                 q.text.push(word);
