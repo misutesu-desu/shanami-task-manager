@@ -14,6 +14,7 @@ use windows::{
     },
     core::{Owned, PCWSTR, Result, w},
 };
+mod animation;
 mod canvas;
 mod graphs;
 mod keyboard;
@@ -117,6 +118,7 @@ struct App {
     top: bool,
     login: Option<bool>,
     animation: Option<(Instant, i32)>,
+    clock: animation::Clock,
     paused: bool,
 }
 thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
@@ -176,7 +178,11 @@ impl App {
         if p == 7 {
             self.login = shanami_task_manager::windows::startup::at_login().ok();
         }
-        self.animation = Some((Instant::now(), self.nav_y(self.page)));
+        let start = Instant::now();
+        self.animation = self
+            .clock
+            .start(self.hwnd, start)
+            .then(|| (start, self.nav_y(self.page)));
         self.page = p;
         self.scroll = 0;
         self.error.clear();
@@ -191,7 +197,6 @@ impl App {
         }
         unsafe {
             let _ = SetFocus(Some(self.hwnd));
-            SetTimer(Some(self.hwnd), 1, refresh_ms(self.hwnd), None);
         }
     }
     fn nav_y(&self, p: usize) -> i32 {
@@ -383,7 +388,7 @@ impl App {
         c.end()
     }
 }
-fn refresh_ms(hwnd: HWND) -> u32 {
+fn refresh_hz(hwnd: HWND) -> u32 {
     unsafe {
         let mut info = MONITORINFOEXW::default();
         info.monitorInfo.cbSize = size_of_val(&info) as u32;
@@ -404,9 +409,9 @@ fn refresh_ms(hwnd: HWND) -> u32 {
             .as_bool()
             && mode.dmDisplayFrequency > 1
         {
-            (1000 / mode.dmDisplayFrequency).max(1)
+            mode.dmDisplayFrequency
         } else {
-            16
+            60
         }
     }
 }
@@ -496,7 +501,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     a.paused = true;
                     a.animation = None;
-                    let _ = KillTimer(Some(h), 1);
+                    a.clock.cancel();
                     a.request();
                     a.canvas = None;
                     a.graph.clear();
@@ -504,7 +509,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     return true;
                 }
                 WM_DISPLAYCHANGE | WM_MOVE if a.animation.is_some() => {
-                    SetTimer(Some(h), 1, refresh_ms(h), None);
+                    a.clock.hz = refresh_hz(h);
                 }
                 WM_SIZE | SHOW => {
                     let paused = IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool();
@@ -514,20 +519,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     }
                     if paused {
                         a.animation = None;
-                        let _ = KillTimer(Some(h), 1);
+                        a.clock.cancel();
                         a.canvas = None;
                         a.graph.clear();
                     } else {
                         a.layout();
                         a.scroll = a.scroll.min(a.limit());
-                    }
-                }
-                WM_TIMER => {
-                    if a.animation
-                        .is_none_or(|(t, _)| t.elapsed().as_millis() >= 120)
-                    {
-                        a.animation = None;
-                        let _ = KillTimer(Some(h), 1);
                     }
                 }
                 READY => a.receive(),
@@ -704,7 +701,7 @@ pub fn run() -> Result<()> {
             }
         });
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+        while animation::next_message(&mut msg)? {
             if msg.hwnd == edit
                 && ((msg.message == WM_KEYDOWN
                     && GetKeyState(0x11) < 0
@@ -815,6 +812,7 @@ impl App {
                     None
                 },
                 animation: None,
+                clock: animation::Clock::default(),
                 paused: false,
             };
             Ok(app)
