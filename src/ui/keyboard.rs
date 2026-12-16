@@ -63,15 +63,37 @@ impl App {
             self.scroll.min(pos).max((pos + 1).saturating_sub(span))
         };
     }
+    pub(super) fn menu_anchor(&mut self, slot: usize) -> Option<POINT> {
+        let span = self.visible_rows();
+        if span == 0 || self.paused {
+            return None;
+        }
+        self.scroll = self.scroll.min(slot).max((slot + 1).saturating_sub(span));
+        self.paint().ok()?;
+        let mut anchor = POINT {
+            x: (244. * self.scale).round() as i32,
+            y: ((148 + (slot - self.scroll) * 32) as f32 * self.scale).round() as i32,
+        };
+        unsafe {
+            ClientToScreen(self.hwnd, &mut anchor)
+                .as_bool()
+                .then_some(anchor)
+        }
+    }
     pub fn context_menu(&mut self) {
         if self.processes() {
-            if self.list().selected.is_some() {
-                self.process_menu()
+            if let Some(index) = self.list().position()
+                && let Some(slot) = self.slots().iter().position(|v| *v == Some(index))
+                && let Some(anchor) = self.menu_anchor(slot)
+            {
+                self.process_menu(Some(anchor))
             }
         } else if let Some(index) = self.focus_row
             && matches!(self.page, 3 | 6)
+            && index < self.grid.rows.len()
+            && let Some(anchor) = self.menu_anchor(index)
         {
-            self.grid_menu(index)
+            self.grid_menu(index, Some(anchor))
         }
     }
     pub fn setting(&mut self, row: usize) {

@@ -9,7 +9,7 @@ fn headers() -> [&'static str; 6] {
         tr("Dosya yolu", "File path"),
     ]
 }
-pub fn menu(hwnd: HWND, items: &[&str], checks: u8) -> usize {
+pub fn menu(hwnd: HWND, items: &[&str], checks: u8, anchor: Option<POINT>) -> usize {
     unsafe {
         let Ok(menu) = CreatePopupMenu() else {
             return 0;
@@ -26,8 +26,10 @@ pub fn menu(hwnd: HWND, items: &[&str], checks: u8) -> usize {
                 PCWSTR(wide(s).as_ptr()),
             );
         }
-        let mut p = POINT::default();
-        let _ = GetCursorPos(&mut p);
+        let mut p = anchor.unwrap_or_default();
+        if anchor.is_none() {
+            let _ = GetCursorPos(&mut p);
+        }
         let id = TrackPopupMenu(
             menu,
             TPM_RETURNCMD | TPM_RIGHTBUTTON,
@@ -273,7 +275,7 @@ impl App {
     pub fn click(&mut self, x: i32, y: i32, right: bool) {
         if (84..124).contains(&y) {
             if right {
-                let id = menu(self.hwnd, &headers()[1..], self.list().columns >> 1);
+                let id = menu(self.hwnd, &headers()[1..], self.list().columns >> 1, None);
                 if id > 0 {
                     self.list_mut().columns ^= 1 << id;
                 }
@@ -305,11 +307,11 @@ impl App {
                 return;
             }
             if right {
-                self.process_menu()
+                self.process_menu(None)
             }
         }
     }
-    pub fn process_menu(&mut self) {
+    pub fn process_menu(&mut self, anchor: Option<POINT>) {
         let id = menu(
             self.hwnd,
             &[
@@ -319,6 +321,7 @@ impl App {
                 tr("Özellikler", "Properties"),
             ],
             0,
+            anchor,
         );
         self.action(id)
     }

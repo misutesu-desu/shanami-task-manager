@@ -182,10 +182,10 @@ impl App {
             _ => (i < self.grid.rows.len()).then_some(i),
         };
         if right && let Some(index) = self.focus_row {
-            self.grid_menu(index)
+            self.grid_menu(index, None)
         }
     }
-    pub fn grid_menu(&mut self, i: usize) {
+    pub fn grid_menu(&mut self, i: usize, anchor: Option<POINT>) {
         let Some(row) = self.grid.rows.get(i) else {
             return;
         };
@@ -198,7 +198,7 @@ impl App {
             } else {
                 tr("Etkinleştir", "Enable")
             };
-            if table::menu(self.hwnd, &[label], 0) == 1 {
+            if table::menu(self.hwnd, &[label], 0, anchor) == 1 {
                 self.background(move || item.toggle().map(|_| String::new()));
             }
         } else if self.page == 6 {
@@ -222,7 +222,7 @@ impl App {
                     Operation::Restart => tr("Yeniden başlat", "Restart"),
                 })
                 .collect();
-            let id = table::menu(self.hwnd, &labels, 0);
+            let id = table::menu(self.hwnd, &labels, 0, anchor);
             let Some(&op) = id.checked_sub(1).and_then(|index| options.get(index)) else {
                 return;
             };

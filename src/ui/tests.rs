@@ -131,6 +131,16 @@ fn render_locales_and_themes() -> Result<()> {
                         })
                         .unwrap();
                     let y = 124 + offset as i32 * 32;
+                    let last = app.slots().len() - 1;
+                    let mut point = app.menu_anchor(last).unwrap();
+                    assert!(ScreenToClient(h, &mut point).as_bool());
+                    assert_eq!(app.scroll, app.limit());
+                    assert_eq!(
+                        app.row_at((point.y as f32 / app.scale).round() as i32),
+                        Some(last)
+                    );
+                    app.menu_anchor(0).unwrap();
+                    assert_eq!(app.scroll, 0);
                     app.list_mut().visible.reverse();
                     app.click(240, y, false);
                     assert_eq!(app.list().selected, Some(id));
