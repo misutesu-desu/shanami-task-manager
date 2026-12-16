@@ -350,7 +350,7 @@ impl App {
                     match self.login {
                         Some(true) => tr("Açık", "On"),
                         Some(false) => tr("Kapalı", "Off"),
-                        None => "—",
+                        None => tr("Kayıt doğrulanamadı", "Entry could not be verified"),
                     }
                 ),
                 format!(

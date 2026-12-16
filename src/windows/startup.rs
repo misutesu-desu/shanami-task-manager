@@ -181,22 +181,75 @@ pub fn entries() -> io::Result<Vec<Entry>> {
     Ok(all)
 }
 fn own() -> io::Result<Option<Entry>> {
-    Ok(entries()?
-        .into_iter()
-        .find(|e| e.user && e.name == OWN && e.source == "Run"))
+    let mut text = vec![0u16; 32768];
+    let mut size = size_of_val(text.as_slice()) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(wide(RUN).as_ptr()),
+            PCWSTR(wide(OWN).as_ptr()),
+            RRF_RT_REG_SZ | RRF_NOEXPAND,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(None);
+    }
+    if status != ERROR_SUCCESS {
+        return Err(io::Error::from_raw_os_error(status.0 as i32));
+    }
+    if !size.is_multiple_of(2) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let command =
+        String::from_utf16(&text[..size as usize / 2]).map_err(|_| io::ErrorKind::InvalidData)?;
+    let mut entry = Entry {
+        name: OWN.into(),
+        user: true,
+        source: "Run",
+        command: command.trim_end_matches('\0').into(),
+        enabled: None,
+    };
+    if entry.command != self::command()? {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    entry.enabled = entry.state();
+    if entry.enabled.is_none() {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(entry))
 }
 fn command() -> io::Result<String> {
     Ok(format!("\"{}\"", std::env::current_exe()?.display()))
 }
 pub fn at_login() -> io::Result<bool> {
-    let cmd = command()?;
-    Ok(own()?.is_some_and(|e| e.command == cmd && e.enabled == Some(true)))
+    Ok(own()?.is_some_and(|e| e.enabled == Some(true)))
 }
 pub fn login(enabled: bool) -> io::Result<()> {
     let cmd = command()?;
     let entry = own()?;
-    if entry.as_ref().is_some_and(|e| e.command != cmd) {
-        return Err(io::ErrorKind::AlreadyExists.into());
+    if !enabled && entry.is_none() {
+        return Ok(());
+    }
+    if enabled && let Some(item) = entry {
+        if item.enabled == Some(false) {
+            item.toggle()?;
+        }
+        return Ok(());
+    }
+    if enabled {
+        let item = Entry {
+            name: OWN.into(),
+            user: true,
+            source: "Run",
+            command: cmd.clone(),
+            enabled: None,
+        };
+        if item.state().is_none() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
     }
     let key = wide(RUN);
     let name = wide(OWN);
@@ -218,7 +271,9 @@ pub fn login(enabled: bool) -> io::Result<()> {
                 PCWSTR(name.as_ptr()),
             )
         };
-        status.ok().map_err(io::Error::other)?;
+        if status != ERROR_SUCCESS {
+            return Err(io::Error::from_raw_os_error(status.0 as i32));
+        }
     }
     if enabled
         && let Some(e) = own()?

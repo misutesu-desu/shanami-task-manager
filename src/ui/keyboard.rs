@@ -89,8 +89,14 @@ impl App {
             3 => {
                 if let Some(enabled) = self.login {
                     match shanami_task_manager::windows::startup::login(!enabled) {
-                        Ok(()) => self.login = Some(!enabled),
-                        Err(e) => self.error = e.to_string(),
+                        Ok(()) => {
+                            self.login = Some(!enabled);
+                            self.error.clear();
+                        }
+                        Err(e) => {
+                            self.login = shanami_task_manager::windows::startup::at_login().ok();
+                            self.error = e.to_string();
+                        }
                     }
                 }
             }
