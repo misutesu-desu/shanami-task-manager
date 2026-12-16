@@ -1,0 +1,599 @@
+use shanami_task_manager::{
+    processes::*,
+    sampling::*,
+    windows::{ProcessSource, actions::*, performance::*, wide},
+};
+use std::{cell::RefCell, collections::VecDeque, io, time::Instant};
+use windows::{
+    Win32::{
+        Foundation::*,
+        Globalization::*,
+        Graphics::{Dwm::*, Gdi::*},
+        System::{LibraryLoader::*, Registry::*, Threading::*},
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+    },
+    core::{Owned, PCWSTR, Result, w},
+};
+mod canvas;
+mod graphs;
+mod table;
+use canvas::*;
+const CLASS: PCWSTR = w!("Shanami.TaskManager.Main");
+const TITLE: PCWSTR = w!("Shanami Task Manager");
+const READY: u32 = WM_APP + 1;
+const SHOW: u32 = WM_APP + 2;
+const PAGES: [Page; 8] = [
+    Page::Processes,
+    Page::Performance,
+    Page::History,
+    Page::Startup,
+    Page::Users,
+    Page::Details,
+    Page::Services,
+    Page::Settings,
+];
+fn tr<'a>(turkish: &'a str, english: &'a str) -> &'a str {
+    if unsafe { GetUserDefaultUILanguage() } & 1023 == 31 {
+        turkish
+    } else {
+        english
+    }
+}
+fn names() -> [&'static str; 8] {
+    [
+        tr("İşlemler", "Processes"),
+        tr("Performans", "Performance"),
+        tr("Uygulama geçmişi", "App history"),
+        tr("Başlangıç", "Startup apps"),
+        tr("Kullanıcılar", "Users"),
+        tr("Ayrıntılar", "Details"),
+        tr("Hizmetler", "Services"),
+        tr("Ayarlar", "Settings"),
+    ]
+}
+fn dark_mode(hwnd: HWND) -> bool {
+    unsafe {
+        let mut light = 1u32;
+        let _ = RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("AppsUseLightTheme"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut light).cast()),
+            Some(&mut 4),
+        );
+        let dark = i32::from(light == 0);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            4,
+        );
+        dark != 0
+    }
+}
+enum Frame {
+    Rows(Vec<Row>),
+    Graph(Sample),
+}
+struct App {
+    hwnd: HWND,
+    edit: HWND,
+    canvas: Option<Canvas>,
+    dark: bool,
+    width: i32,
+    height: i32,
+    scale: f32,
+    page: usize,
+    lists: [List; 2],
+    scroll: usize,
+    graph: VecDeque<Sample>,
+    worker: Sampler<io::Result<Frame>>,
+    error: String,
+    interval: u32,
+    confirm: bool,
+    animation: Option<(Instant, i32)>,
+    paused: bool,
+}
+thread_local! {static APP:RefCell<Option<App>>=const{RefCell::new(None)};}
+fn redraw(hwnd: HWND) {
+    unsafe {
+        let _ = InvalidateRect(Some(hwnd), None, false);
+    }
+}
+impl App {
+    fn list(&self) -> &List {
+        &self.lists[usize::from(self.page == 5)]
+    }
+    fn list_mut(&mut self) -> &mut List {
+        &mut self.lists[usize::from(self.page == 5)]
+    }
+    fn processes(&self) -> bool {
+        matches!(self.page, 0 | 5)
+    }
+    fn request(&self) {
+        let l = self.list();
+        let d = if self.paused {
+            None
+        } else {
+            Demand::for_page(
+                PAGES[self.page],
+                l.fields(),
+                l.query.required(l.sort),
+                vec![],
+            )
+        };
+        let _ = self.worker.configure(d, self.interval);
+    }
+    fn layout(&mut self) {
+        unsafe {
+            let mut r = RECT::default();
+            let _ = GetClientRect(self.hwnd, &mut r);
+            self.scale = GetDpiForWindow(self.hwnd) as f32 / 96.;
+            let px = |v: i32| (v as f32 * self.scale) as i32;
+            self.width = (r.right as f32 / self.scale) as i32;
+            self.height = (r.bottom as f32 / self.scale) as i32;
+            self.canvas = None;
+            let _ = MoveWindow(
+                self.edit,
+                px(self.width - 351),
+                px(24),
+                px(325),
+                px(30),
+                true,
+            );
+            let _ = ShowWindow(
+                self.edit,
+                if self.processes() { SW_SHOWNA } else { SW_HIDE },
+            );
+        }
+    }
+    fn navigate(&mut self, p: usize) {
+        if !matches!(p, 0 | 1 | 5 | 7) {
+            return;
+        }
+        self.animation = Some((Instant::now(), self.nav_y(self.page)));
+        self.page = p;
+        self.scroll = 0;
+        self.error.clear();
+        self.graph.clear();
+        self.layout();
+        if self.processes() {
+            self.search()
+        } else {
+            self.request()
+        }
+        unsafe {
+            let _ = SetFocus(Some(self.hwnd));
+            SetTimer(Some(self.hwnd), 1, refresh_ms(self.hwnd), None);
+        }
+    }
+    fn nav_y(&self, p: usize) -> i32 {
+        if p == 7 {
+            self.height - 58
+        } else {
+            84 + p as i32 * 44
+        }
+    }
+    fn search(&mut self) {
+        let mut buf = [0u16; 32768];
+        let n = unsafe { GetWindowTextW(self.edit, &mut buf) };
+        match Query::parse(&String::from_utf16_lossy(&buf[..n as usize])) {
+            Ok(q) => {
+                self.error.clear();
+                self.list_mut().query = q;
+                self.list_mut().rebuild();
+                self.scroll = 0;
+                self.request()
+            }
+            Err(v) => self.error = format!("{} {v}", tr("Geçersiz filtre", "Invalid filter")),
+        }
+    }
+    fn receive(&mut self) {
+        match self.worker.take() {
+            Some(Ok(Frame::Rows(r))) => self.list_mut().refresh(r),
+            Some(Ok(Frame::Graph(s))) => {
+                while self
+                    .graph
+                    .front()
+                    .is_some_and(|a| s.at.duration_since(a.at).as_secs() > 60)
+                {
+                    self.graph.pop_front();
+                }
+                self.graph.push_back(s);
+            }
+            Some(Err(e)) => self.error = e.to_string(),
+            None => (),
+        }
+        self.scroll = self.scroll.min(self.limit());
+    }
+    fn paint(&mut self) -> Result<()> {
+        if self.paused {
+            return Ok(());
+        }
+        if self
+            .canvas
+            .as_ref()
+            .is_none_or(|c| c.gpu != (self.page == 1) || c.dark != self.dark)
+        {
+            self.canvas = Some(Canvas::new(self.hwnd, self.dark, self.page == 1)?);
+        }
+        let c = self.canvas.as_ref().unwrap();
+        c.begin();
+        c.fill([0, 0, 201, self.height], c.card, 0.);
+        c.fill([19, 22, 34, 34], 0xc92142, 9.);
+        for (x, y, u, v) in [
+            (24., 40., 29., 40.),
+            (29., 40., 33., 31.),
+            (33., 31., 38., 47.),
+            (38., 47., 42., 36.),
+            (42., 36., 48., 36.),
+        ] {
+            c.segment((x, y), (u, v), 0xffffff)
+        }
+        c.label([64, 16, 132, 44], "Shanami", 5, c.ink);
+        let pos = self.nav_y(self.page);
+        let offset = self.animation.map_or(0, |(start, y)| {
+            ((y - pos) as f32 * (1. - start.elapsed().as_secs_f32() / 0.12).max(0.).powi(3)) as i32
+        });
+        c.fill([10, pos + offset, 181, 39], c.active, 7.);
+        c.fill([10, pos + offset + 9, 4, 21], c.accent, 2.);
+        for i in [0, 1, 5, 7] {
+            let y = self.nav_y(i);
+            let color = if self.page == i { c.accent } else { c.ink };
+            c.label(
+                [24, y, 24, 39],
+                [
+                    "\u{e9d9}", "\u{e9d2}", "\u{e81c}", "\u{e7e8}", "\u{e716}", "\u{e8fd}",
+                    "\u{e713}", "\u{e713}",
+                ][i],
+                4,
+                color,
+            );
+            c.label(
+                [55, y, 133, 39],
+                names()[i],
+                if i == self.page { 2 } else { 0 },
+                color,
+            );
+        }
+        c.label([224, 13, 290, 50], names()[self.page], 3, c.ink);
+        if self.processes() {
+            self.paint_list(c)
+        } else if self.page == 1 {
+            c.label(
+                [self.width - 170, 18, 150, 40],
+                tr("Son 60 saniye", "Last 60 seconds"),
+                0,
+                c.sub,
+            );
+            graphs::draw(c, self)
+        } else if self.page == 7 {
+            for (i, s) in [
+                format!(
+                    "{}     {} ms",
+                    tr("Yenileme aralığı", "Refresh interval"),
+                    self.interval
+                ),
+                format!(
+                    "{}     {}",
+                    tr("Sonlandırma onayı", "Confirm termination"),
+                    if self.confirm {
+                        tr("Açık", "On")
+                    } else {
+                        tr("Kapalı", "Off")
+                    }
+                ),
+                tr("Tamamen çık", "Exit Shanami").into(),
+            ]
+            .iter()
+            .enumerate()
+            {
+                let y = 86 + i as i32 * 60;
+                c.fill([222, y, self.width - 244, 54], c.card, 8.);
+                c.label([241, y, self.width - 300, 54], s, 2, c.ink);
+            }
+        }
+        if !self.error.is_empty() {
+            c.fill([220, self.height - 40, self.width - 240, 36], c.active, 6.);
+            c.label(
+                [230, self.height - 40, self.width - 260, 36],
+                &self.error,
+                2,
+                c.accent,
+            );
+        }
+        c.end()
+    }
+}
+fn refresh_ms(hwnd: HWND) -> u32 {
+    unsafe {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = size_of_val(&info) as u32;
+        let mut mode = DEVMODEW {
+            dmSize: size_of::<DEVMODEW>() as u16,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(
+            MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            &mut info.monitorInfo,
+        )
+        .as_bool()
+            && EnumDisplaySettingsW(
+                PCWSTR(info.szDevice.as_ptr()),
+                ENUM_CURRENT_SETTINGS,
+                &mut mode,
+            )
+            .as_bool()
+            && mode.dmDisplayFrequency > 1
+        {
+            (1000 / mode.dmDisplayFrequency).max(1)
+        } else {
+            16
+        }
+    }
+}
+
+unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        if m == WM_DESTROY {
+            PostQuitMessage(0);
+            return LRESULT(0);
+        }
+        if m == WM_GETMINMAXINFO {
+            let scale = GetDpiForWindow(h) as f32 / 96.;
+            (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
+                x: (850. * scale) as i32,
+                y: (550. * scale) as i32,
+            };
+            return LRESULT(0);
+        }
+        if m == WM_DPICHANGED {
+            let r = *(l.0 as *const RECT);
+            let _ = SetWindowPos(
+                h,
+                None,
+                r.left,
+                r.top,
+                r.right - r.left,
+                r.bottom - r.top,
+                SWP_NOZORDER,
+            );
+            return LRESULT(0);
+        }
+        if m == SHOW {
+            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = SetForegroundWindow(h);
+        }
+        let handled = APP.with(|cell| {
+            let Ok(mut state) = cell.try_borrow_mut() else {
+                return false;
+            };
+            let Some(a) = state.as_mut() else {
+                return false;
+            };
+            match m {
+                WM_ERASEBKGND => return true,
+                WM_PAINT => {
+                    let mut ps = PAINTSTRUCT::default();
+                    let _ = BeginPaint(h, &mut ps);
+                    if a.paint().is_err() {
+                        a.canvas = None;
+                        redraw(h)
+                    }
+                    let _ = EndPaint(h, &ps);
+                    return true;
+                }
+                WM_SETTINGCHANGE | WM_THEMECHANGED => a.dark = dark_mode(h),
+                WM_CLOSE => {
+                    a.paused = true;
+                    a.request();
+                    a.canvas = None;
+                    a.graph.clear();
+                    let _ = ShowWindow(h, SW_HIDE);
+                    return true;
+                }
+                WM_SIZE | SHOW => {
+                    let paused = IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool();
+                    if a.paused != paused || m == SHOW {
+                        a.paused = paused;
+                        a.request()
+                    }
+                    if !paused {
+                        a.layout()
+                    }
+                }
+                WM_TIMER => {
+                    if a.animation
+                        .is_none_or(|(t, _)| t.elapsed().as_millis() >= 120)
+                    {
+                        a.animation = None;
+                        let _ = KillTimer(Some(h), 1);
+                    }
+                }
+                READY => a.receive(),
+                WM_COMMAND if l.0 == a.edit.0 as isize && w.0 >> 16 == EN_CHANGE as usize => {
+                    a.search()
+                }
+                WM_MOUSEWHEEL => {
+                    let delta = -((w.0 >> 16) as i16 as isize) / 40;
+                    a.scroll = a.scroll.saturating_add_signed(delta).min(a.limit())
+                }
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+                    let _ = SetFocus(Some(h));
+                    let x = (l.0 as i16 as f32 / a.scale) as i32;
+                    let y = ((l.0 >> 16) as i16 as f32 / a.scale) as i32;
+                    if x < 201 {
+                        if let Some(i) =
+                            (0..8).find(|i| (a.nav_y(*i)..a.nav_y(*i) + 39).contains(&y))
+                        {
+                            a.navigate(i)
+                        }
+                    } else if a.processes() {
+                        a.click(x, y, m == WM_RBUTTONDOWN)
+                    } else if a.page == 7 && y >= 86 {
+                        match (y - 86) / 60 {
+                            0 => a.interval = a.interval % 1000 + 100,
+                            1 => a.confirm = !a.confirm,
+                            2 => PostQuitMessage(0),
+                            _ => (),
+                        }
+                    }
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => match w.0 {
+                    0x70..=0x77 if GetKeyState(0x11) < 0 => a.navigate(w.0 - 0x70),
+                    0x31..=0x38 if GetKeyState(0x12) < 0 => a.navigate(w.0 - 0x31),
+                    0x46 if GetKeyState(0x11) < 0 && a.processes() => {
+                        let _ = SetFocus(Some(a.edit));
+                        SendMessageW(a.edit, 0xb1, Some(WPARAM(0)), Some(LPARAM(-1)));
+                    }
+                    0x74 => a.request(),
+                    0x2e if a.processes() => a.action(1),
+                    0x26 | 0x28 if a.processes() => a.step(w.0 == 0x28),
+                    0x1b => {
+                        let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                    }
+                    _ => return false,
+                },
+                _ => return false,
+            }
+            redraw(h);
+            true
+        });
+        if handled {
+            LRESULT(0)
+        } else {
+            DefWindowProcW(h, m, w, l)
+        }
+    }
+}
+pub fn run() -> Result<()> {
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let _lock = Owned::new(CreateMutexW(
+            None,
+            false,
+            w!(r"Local\Shanami.TaskManager.Instance"),
+        )?);
+        if GetLastError() == ERROR_ALREADY_EXISTS {
+            for _ in 0..50 {
+                if let Ok(h) = FindWindowW(CLASS, None) {
+                    let mut pid = 0;
+                    GetWindowThreadProcessId(h, Some(&mut pid));
+                    let _ = AllowSetForegroundWindow(pid);
+                    PostMessageW(Some(h), SHOW, WPARAM(0), LPARAM(0))?;
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            return Ok(());
+        }
+        let instance = HINSTANCE(GetModuleHandleW(None)?.0);
+        let wc = WNDCLASSW {
+            hInstance: instance,
+            lpfnWndProc: Some(proc),
+            lpszClassName: CLASS,
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let dpi = GetDpiForSystem() as i32;
+        let h = CreateWindowExW(
+            Default::default(),
+            CLASS,
+            TITLE,
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            1080 * dpi / 96,
+            710 * dpi / 96,
+            None,
+            None,
+            Some(instance),
+            None,
+        )?;
+        let edit = CreateWindowExW(
+            WS_EX_CLIENTEDGE,
+            w!("EDIT"),
+            None,
+            WS_CHILD | WS_TABSTOP | WINDOW_STYLE(ES_AUTOHSCROLL as u32),
+            0,
+            0,
+            1,
+            1,
+            Some(h),
+            None,
+            Some(instance),
+            None,
+        )?;
+        let hint = wide(tr(
+            "Ad, PID, yayıncı veya yol ara",
+            "Search name, PID, publisher or path",
+        ));
+        SendMessageW(
+            edit,
+            0x1501,
+            Some(WPARAM(1)),
+            Some(LPARAM(hint.as_ptr() as isize)),
+        );
+        let raw = h.0 as usize;
+        let worker = Sampler::new(
+            || {
+                let mut source = ProcessSource::default();
+                let mut counters = None;
+                move |d, cancel| {
+                    if matches!(d, Demand::Performance) {
+                        return Ok(Frame::Graph(
+                            counters.get_or_insert_with(Counters::start).read(),
+                        ));
+                    }
+                    counters = None;
+                    source.read(d, cancel).map(Frame::Rows)
+                }
+            },
+            move || {
+                let _ = PostMessageW(Some(HWND(raw as *mut _)), READY, WPARAM(0), LPARAM(0));
+            },
+        )
+        .map_err(windows::core::Error::from)?;
+        let mut app = App {
+            hwnd: h,
+            edit,
+            canvas: None,
+            dark: dark_mode(h),
+            width: 0,
+            height: 0,
+            scale: 1.,
+            page: 0,
+            lists: [List::new(true), List::new(false)],
+            scroll: 0,
+            graph: VecDeque::new(),
+            worker,
+            error: String::new(),
+            interval: 1000,
+            confirm: true,
+            animation: None,
+            paused: false,
+        };
+        app.layout();
+        app.request();
+        APP.with(|cell| cell.replace(Some(app)));
+        let _ = ShowWindow(h, SW_SHOW);
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            if msg.hwnd == edit && msg.message == WM_KEYDOWN && matches!(msg.wParam.0, 13 | 27) {
+                if msg.wParam.0 == 27 {
+                    SetWindowTextW(edit, w!(""))?;
+                }
+                let _ = SetFocus(Some(h));
+                continue;
+            }
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        APP.with(|cell| cell.take());
+        let _ = DestroyWindow(h);
+        Ok(())
+    }
+}
