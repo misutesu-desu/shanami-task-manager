@@ -134,10 +134,9 @@ impl App {
         }
     }
     pub fn grid_click(&mut self, y: i32, right: bool) {
-        if y < 124 {
+        let Some(i) = self.row_at(y) else {
             return;
-        }
-        let i = self.scroll + ((y - 124) / 32) as usize;
+        };
         self.focus_row = (i < self.grid.rows.len()).then_some(i);
         if right {
             self.grid_menu(i)

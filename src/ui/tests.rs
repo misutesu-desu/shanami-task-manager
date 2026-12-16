@@ -33,6 +33,14 @@ fn render_locales_and_themes() -> Result<()> {
         )?;
         let mut app = App::create(h, edit, settings::Prefs::parse("", 96))?;
         app.layout();
+        app.height = 140 + 32 * 5 + 27;
+        app.scroll = 3;
+        assert_eq!(app.row_at(123), None);
+        assert_eq!(app.row_at(124), Some(3));
+        assert_eq!(app.row_at(124 + 32 * 5 - 1), Some(7));
+        assert_eq!(app.row_at(124 + 32 * 5), None);
+        app.scroll = 0;
+        app.layout();
         let mut source = ProcessSource::default();
         let counters = Counters::start();
         app.graph.push_back(counters.read());

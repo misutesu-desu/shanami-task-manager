@@ -518,7 +518,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         a.canvas = None;
                         a.graph.clear();
                     } else {
-                        a.layout()
+                        a.layout();
+                        a.scroll = a.scroll.min(a.limit());
                     }
                 }
                 WM_TIMER => {
@@ -548,6 +549,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                         {
                             a.navigate(i)
                         }
+                    } else if !(220..a.width - 20).contains(&x) {
+                        return true;
                     } else if a.processes() {
                         a.click(x, y, m == WM_RBUTTONDOWN)
                     } else if a.page == 7 {
@@ -688,12 +691,18 @@ pub fn run() -> Result<()> {
         let mut app = App::create(h, edit, prefs)?;
         app.set_top(app.top);
         app.layout();
-        app.request();
+        app.paused = true;
         APP.with(|cell| cell.replace(Some(app)));
         let _ = ShowWindow(h, SW_SHOW);
         if !IsWindowVisible(h).as_bool() {
             let _ = ShowWindow(h, SW_SHOW);
         }
+        APP.with(|cell| {
+            if let Some(app) = cell.borrow_mut().as_mut() {
+                app.paused = IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool();
+                app.request();
+            }
+        });
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             if msg.hwnd == edit

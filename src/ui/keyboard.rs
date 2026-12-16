@@ -22,7 +22,7 @@ fn destination(
 }
 impl App {
     pub fn move_selection(&mut self, key: usize) {
-        let span = ((self.height - 140) / 32).max(1) as usize;
+        let span = self.visible_rows().max(1);
         let slots = self.processes().then(|| self.slots());
         let (current, rows, first) = if let Some(slots) = &slots {
             (

@@ -74,13 +74,23 @@ impl App {
         }
         out
     }
+    pub(super) fn visible_rows(&self) -> usize {
+        ((self.height - 140) / 32).max(0) as usize
+    }
+    pub(super) fn row_at(&self, y: i32) -> Option<usize> {
+        if y < 124 {
+            return None;
+        }
+        let offset = ((y - 124) / 32) as usize;
+        (offset < self.visible_rows()).then_some(self.scroll + offset)
+    }
     pub fn limit(&self) -> usize {
         (if self.processes() {
             self.slots().len()
         } else {
             self.grid.rows.len()
         })
-        .saturating_sub(((self.height - 148) / 32).max(1) as usize)
+        .saturating_sub(self.visible_rows())
     }
     pub fn paint_list(&self, c: &Canvas) {
         let l = self.list();
@@ -204,8 +214,8 @@ impl App {
             }
             self.list_mut().rebuild();
             self.request();
-        } else if y >= 124
-            && let Some(Some(i)) = self.slots().get(self.scroll + ((y - 124) / 32) as usize)
+        } else if let Some(row) = self.row_at(y)
+            && let Some(Some(i)) = self.slots().get(row)
         {
             self.list_mut().select(*i);
             if right {
